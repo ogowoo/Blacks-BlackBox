@@ -19,6 +19,7 @@ import com.onebitmonochrome.blacksbbox.app.AppFreezeManager
 import com.onebitmonochrome.blacksbbox.app.AppManager
 import com.onebitmonochrome.blacksbbox.network.adblock.AdBlockDnsVpnService
 import com.onebitmonochrome.blacksbbox.network.adblock.AdBlockPreferences
+import com.onebitmonochrome.blacksbbox.util.KeepAlive
 import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.gms.GmsManagerActivity
 import java.io.File
@@ -42,7 +43,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                 } else {
                     AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
                     vpnPref.isChecked = false
-                    toast("VPN permission denied")
+                    toast(R.string.vpn_permission_denied)
                 }
             }
 
@@ -66,6 +67,7 @@ class SettingFragment : PreferenceFragmentCompat() {
         setPreferencesFromResource(R.xml.setting, rootKey)
 
         initGms()
+        initKeepAlive()
 
         initDarkMode()
         initAdBlockDns()
@@ -296,18 +298,61 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
     }
 
+    private fun initKeepAlive() {
+        val batteryPref = findPreference<Preference>("battery_whitelist")
+        batteryPref?.summary = getString(
+            if (KeepAlive.isBatteryWhitelisted(requireContext())) R.string.battery_whitelist_on
+            else R.string.battery_whitelist_off
+        )
+        batteryPref?.setOnPreferenceClickListener {
+            KeepAlive.requestBatteryWhitelist(requireContext())
+            true
+        }
+        findPreference<Preference>("autostart_guide")?.setOnPreferenceClickListener {
+            val opened = KeepAlive.openAutostartSettings(requireContext())
+            if (!opened) {
+                toast(R.string.autostart_fallback)
+            } else {
+                toast(R.string.autostart_opened)
+            }
+            true
+        }
+        findPreference<Preference>("check_shortcuts")?.setOnPreferenceClickListener { pref ->
+            pref.isEnabled = false
+            Thread {
+                val result = KeepAlive.checkShortcuts(requireContext())
+                activity?.runOnUiThread {
+                    pref.isEnabled = true
+                    AlertDialog.Builder(requireContext())
+                        .setTitle(getString(R.string.check_shortcuts_result, result.total, result.staleDisabled))
+                        .setMessage(result.detail)
+                        .setPositiveButton(R.string.done, null)
+                        .show()
+                }
+            }.start()
+            true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresh whitelist state after returning from system settings.
+        findPreference<Preference>("battery_whitelist")?.summary = getString(
+            if (KeepAlive.isBatteryWhitelisted(requireContext())) R.string.battery_whitelist_on
+            else R.string.battery_whitelist_off
+        )
+    }
+
     private fun initGms() {
         val gmsManagerPreference: Preference = (findPreference("gms_manager")!!)
-
-        if (BlackBoxCore.get().isSupportGms) {
-
-            gmsManagerPreference.setOnPreferenceClickListener {
-                GmsManagerActivity.start(requireContext())
-                true
-            }
-        } else {
+        // Always reachable: even without host GMS, the manager offers
+        // user-supplied component import and per-profile status.
+        if (!BlackBoxCore.get().isSupportGms) {
             gmsManagerPreference.summary = getString(R.string.no_gms)
-            gmsManagerPreference.isEnabled = false
+        }
+        gmsManagerPreference.setOnPreferenceClickListener {
+            GmsManagerActivity.start(requireContext())
+            true
         }
     }
 
@@ -322,6 +367,22 @@ class SettingFragment : PreferenceFragmentCompat() {
                 }
                 "daemon_enable" -> {
                     AppManager.mBlackBoxLoader.invalidDaemonEnable(tmpHide)
+                    // Apply immediately instead of only on next cold start:
+                    // the foreground notification is the visible signal.
+                    try {
+                        val daemonIntent = Intent(
+                            requireContext(),
+                            top.niunaijun.blackbox.core.system.DaemonService::class.java
+                        )
+                        if (tmpHide) {
+                            androidx.core.content.ContextCompat.startForegroundService(
+                                requireContext(), daemonIntent
+                            )
+                        } else {
+                            requireContext().stopService(daemonIntent)
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
                 "use_vpn_network" -> {
                     if (Build.VERSION.SDK_INT >= 34) {

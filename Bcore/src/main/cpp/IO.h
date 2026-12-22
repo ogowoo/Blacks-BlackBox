@@ -30,6 +30,10 @@ public:
     static jobject redirectPath(JNIEnv *env, jobject path);
 
     static const char *redirectPath(const char *__path);
+
+    // True only for system-owned resource-overlay paths that must stay
+    // invisible to guests (see IO.cpp). Guest-owned files are never matched.
+    static bool isBlockedSystemPath(const char *__path);
 };
 
 

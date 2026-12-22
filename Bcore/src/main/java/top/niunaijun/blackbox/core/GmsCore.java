@@ -76,7 +76,85 @@ public class GmsCore {
         }
     }
 
+    /** One known GMS component and where it is present. */
+    public static final class ComponentStatus {
+        public final String packageName;
+        public final boolean onHost;
+        public final String hostVersion;
+        public final boolean inContainer;
+        public final String containerVersion;
+
+        ComponentStatus(String packageName, boolean onHost, String hostVersion,
+                        boolean inContainer, String containerVersion) {
+            this.packageName = packageName;
+            this.onHost = onHost;
+            this.hostVersion = hostVersion;
+            this.inContainer = inContainer;
+            this.containerVersion = containerVersion;
+        }
+    }
+
+    /** Core components a container GMS setup is judged by, in install order. */
+    public static final String[] CORE_COMPONENTS = {
+            GSF_PKG, GMS_PKG, VENDING_PKG,
+            "com.google.android.gsf.login",
+            "com.google.android.configupdater",
+            "com.google.android.syncadapters.contacts",
+            "com.google.android.syncadapters.calendar",
+            "com.google.android.backuptransport",
+    };
+
+    public static boolean isKnownGmsPackage(String packageName) {
+        return packageName != null && isGoogleAppOrService(packageName);
+    }
+
+    private static String versionName(PackageInfo info) {
+        return info == null || info.versionName == null ? "" : info.versionName;
+    }
+
+    /**
+     * Per-component presence for one profile: on the host phone (clonable)
+     * vs already inside the container. This is detection only; no Google
+     * component is bundled with or downloaded by the container.
+     */
+    public static java.util.List<ComponentStatus> componentStatus(int userId) {
+        java.util.List<ComponentStatus> result = new java.util.ArrayList<>();
+        BlackBoxCore core = BlackBoxCore.get();
+        for (String pkg : CORE_COMPONENTS) {
+            boolean onHost = false;
+            String hostVersion = "";
+            try {
+                PackageInfo info = BlackBoxCore.getPackageManager().getPackageInfo(pkg, 0);
+                onHost = info != null;
+                hostVersion = versionName(info);
+            } catch (Throwable ignored) {
+            }
+            boolean inContainer = false;
+            String containerVersion = "";
+            try {
+                inContainer = core.isInstalled(pkg, userId);
+                if (inContainer) {
+                    containerVersion = versionName(core.getBPackageManager()
+                            .getPackageInfo(pkg, 0, userId));
+                }
+            } catch (Throwable ignored) {
+            }
+            result.add(new ComponentStatus(pkg, onHost, hostVersion, inContainer, containerVersion));
+        }
+        return result;
+    }
+
     public static InstallResult installGApps(int userId) {
+        // Cloning only works when the host phone actually has GMS. Fail
+        // loudly instead of the old silent "success" that installed
+        // nothing on GMS-less hosts; the UI then points at the
+        // user-supplied component import.
+        if (!isSupportGms()) {
+            return new InstallResult().installError(GMS_PKG,
+                    "Host phone has no Google Play services to clone. "
+                            + "Use 'Install user-supplied GMS components' with "
+                            + "component packages you obtained yourself.");
+        }
         Set<String> googleApps = new HashSet<>();
 
         googleApps.addAll(GOOGLE_SERVICE);

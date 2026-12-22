@@ -8,6 +8,7 @@
 
         <Preference
                 android:key="gms_manager"
+                android:icon="@drawable/ic_menu_cloud"
                 android:title="@string/gms_manager"
                 android:summary="@string/jump_gms"/>
 
@@ -15,49 +16,76 @@
 
         <SwitchPreferenceCompat
                 app:key="root_hide"
+                android:icon="@drawable/ic_menu_shield"
                 app:title="@string/hide_root" />
 
         <SwitchPreferenceCompat
                 app:key="daemon_enable"
+                android:icon="@drawable/ic_menu_bolt"
                 app:title="@string/daemon_enable"
                 app:summary="@string/daemon_enable_summary" />
 
+        <Preference
+                android:key="battery_whitelist"
+                android:icon="@drawable/ic_menu_battery"
+                android:title="@string/battery_whitelist_title"
+                android:summary="@string/battery_whitelist_summary" />
+
+        <Preference
+                android:key="autostart_guide"
+                android:icon="@drawable/ic_menu_power"
+                android:title="@string/autostart_title"
+                android:summary="@string/autostart_summary" />
+
+        <Preference
+                android:key="check_shortcuts"
+                android:icon="@drawable/ic_menu_pin"
+                android:title="@string/check_shortcuts_title"
+                android:summary="@string/check_shortcuts_summary" />
+
         <SwitchPreferenceCompat
                 app:key="use_vpn_network"
+                android:icon="@drawable/ic_menu_lock"
                 app:title="@string/use_vpn_network"
                 app:summary="@string/use_vpn_network_summary" />
 
         <SwitchPreferenceCompat
                 app:key="ad_block_dns"
+                android:icon="@drawable/ic_menu_block"
                 app:title="@string/ad_block_dns_title"
                 app:summary="@string/ad_block_dns_summary"
                 app:defaultValue="false" />
 
         <SwitchPreferenceCompat
                 app:key="disable_flag_secure"
+                android:icon="@drawable/ic_menu_camera"
                 app:title="@string/disable_flag_secure"
                 app:summary="@string/disable_flag_secure_summary" />
 
         <SwitchPreferenceCompat
                 app:key="dark_mode"
+                android:icon="@drawable/ic_menu_dark"
                 app:title="@string/dark_mode"
                 app:summary="@string/dark_mode_summary"
                 app:defaultValue="false" />
 
         <SwitchPreferenceCompat
                 app:key="host_signing_fallback"
+                android:icon="@drawable/ic_menu_info"
                 app:title="@string/host_signing_fallback_title"
                 app:summary="@string/host_signing_fallback_summary"
                 app:defaultValue="false" />
 
         <SwitchPreferenceCompat
                 app:key="freeze_app_instantly"
+                android:icon="@drawable/ic_snowflake"
                 app:title="@string/freeze_app_instantly_title"
                 app:summary="@string/freeze_app_instantly_summary"
                 app:defaultValue="false" />
 
         <Preference
                 android:key="send_logs"
+                android:icon="@drawable/ic_menu_logs"
                 android:title="@string/send_logs_title"
                 android:summary="@string/send_logs_summary" />
 
@@ -67,46 +95,55 @@
 
         <Preference
                 android:key="about_owner"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_owner_title"
                 android:summary="@string/about_owner_summary" />
 
         <Preference
                 android:key="about_newblackbox"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_newblackbox_title"
                 android:summary="@string/about_newblackbox_summary" />
 
         <Preference
                 android:key="about_virtualapp"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_virtualapp_title"
                 android:summary="@string/about_virtualapp_summary" />
 
         <Preference
                 android:key="about_blackreflection"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_blackreflection_title"
                 android:summary="@string/about_blackreflection_summary" />
 
         <Preference
                 android:key="about_virtualapk"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_virtualapk_title"
                 android:summary="@string/about_virtualapk_summary" />
 
         <Preference
                 android:key="about_xdl"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_xdl_title"
                 android:summary="@string/about_xdl_summary" />
 
         <Preference
                 android:key="about_dobby"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_dobby_title"
                 android:summary="@string/about_dobby_summary" />
 
         <Preference
                 android:key="about_freereflection"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_freereflection_title"
                 android:summary="@string/about_freereflection_summary" />
 
         <Preference
                 android:key="about_ai_note"
+                android:icon="@drawable/ic_menu_info"
                 android:title="@string/about_ai_note_title"
                 android:summary="@string/about_ai_note_summary" />
 

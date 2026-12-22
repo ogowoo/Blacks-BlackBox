@@ -30,8 +30,24 @@
                 android:padding="20dp">
 
             <TextView
+                    android:id="@+id/profile_header_text"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:textColor="@color/primary_text"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/switch_profile_button"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_switch_profile" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
                     android:text="@string/device_spoofing_summary"
                     android:textColor="@color/primary_text"
                     android:textSize="14sp" />
@@ -102,6 +118,353 @@
                     android:layout_marginTop="12dp"
                     android:text="@string/device_spoofing_samsung_preset"
                     android:textAllCaps="false" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_presets_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pixel8_preset_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Pixel 8"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pixel9_preset_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Pixel 9"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_carrier_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/carrier_tmobile_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="T-Mobile (US)"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/carrier_ee_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="EE (UK)"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/carrier_docomo_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="docomo (JP)"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/carrier_csl_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="csl (HK)"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/carrier_off_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_carrier_off"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_region_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/spoof_region_hint"
+                    android:textColor="@color/primary_text"
+                    android:textSize="13sp" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/spoof_tz_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/region_tz_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/spoof_locale_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/region_locale_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/region_save_button"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/spoof_region_save"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/region_off_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_region_off_btn"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_location_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/spoof_location_hint"
+                    android:textColor="@color/secondary_text"
+                    android:textSize="12sp" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/manual_latitude">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/location_lat_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="numberSigned|numberDecimal" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/manual_longitude">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/location_lng_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="numberSigned|numberDecimal" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_tokyo_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/spoof_city_tokyo"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_london_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_city_london"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_newyork_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_city_newyork"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_hongkong_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_city_hongkong"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_save_button"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/spoof_location_enable_save"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/location_off_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_location_off_btn"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:id="@+id/location_status_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    tools:text="Virtual location: OFF"
+                    android:textColor="@color/primary_text"
+                    android:textSize="14sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_wifi_battery_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/spoof_wifi_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/wifi_ip_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="@string/spoof_battery_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/battery_level_edit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="numberSigned" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/wifi_battery_save_button"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="24dp"
+                    android:text="@string/spoof_wifi_battery_save"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="26dp"
+                    android:text="@string/spoof_hw_title"
+                    android:textColor="@color/primary_text"
+                    android:textSize="15sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/spoof_hw_hint"
+                    android:textColor="@color/primary_text"
+                    android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/hw_screen_toggle_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/spoof_hw_screen_btn"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/hw_memory_toggle_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_hw_memory_btn"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/hw_sensor_toggle_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_hw_sensor_btn"
+                    android:textAllCaps="false" />
+
+            <com.google.android.material.button.MaterialButton
+                    android:id="@+id/standard_paths_toggle_button"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/spoof_standard_paths_btn"
+                    android:textAllCaps="false" />
+
+            <TextView
+                    android:id="@+id/params_status_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="24dp"
+                    android:text=""
+                    android:textColor="@color/primary_text"
+                    android:textSize="14sp" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </androidx.constraintlayout.widget.ConstraintLayout>

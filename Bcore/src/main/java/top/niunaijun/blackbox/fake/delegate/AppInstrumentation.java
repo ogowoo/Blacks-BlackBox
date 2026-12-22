@@ -28,6 +28,7 @@ import black.android.app.BRContextImpl;
 import black.android.app.BRContextImplKitkat;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.device.VirtualEnvironment;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
@@ -433,12 +434,17 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
         checkActivity(activity);
+        // Re-assert virtual locale/display reporting: activity resources
+        // are (re)created from the real system configuration, e.g. after
+        // rotation, which would otherwise leak host values again.
+        VirtualEnvironment.patchActivity(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
     }
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         checkActivity(activity);
+        VirtualEnvironment.patchActivity(activity);
         super.callActivityOnCreate(activity, icicle);
     }
 

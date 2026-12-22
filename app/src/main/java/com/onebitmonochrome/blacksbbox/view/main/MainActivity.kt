@@ -25,6 +25,11 @@ import top.niunaijun.blackbox.BlackBoxCore
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.app.AppFreezeManager
 import com.onebitmonochrome.blacksbbox.app.AppManager
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.onebitmonochrome.blacksbbox.backup.ProfileSnapshot
 import com.onebitmonochrome.blacksbbox.databinding.ActivityMainBinding
 import com.onebitmonochrome.blacksbbox.util.inflate
 import com.onebitmonochrome.blacksbbox.util.toast
@@ -45,6 +50,25 @@ class MainActivity : LoadingActivity() {
     private val fragmentList = mutableListOf<AppsFragment>()
 
     private var currentUser = 0
+    private var snapshotTargetUserId: Int? = null
+
+    private val snapshotExportDestination =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            val targetUserId = snapshotTargetUserId
+            snapshotTargetUserId = null
+            if (uri != null && targetUserId != null) {
+                exportProfileSnapshot(targetUserId, uri)
+            }
+        }
+
+    private val snapshotImportSource =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val targetUserId = snapshotTargetUserId
+            snapshotTargetUserId = null
+            if (uri != null && targetUserId != null) {
+                confirmImportProfileSnapshot(targetUserId, uri)
+            }
+        }
     private var pendingAddAppUserId: Int? = null
     private var freezeFabDragX = 0f
     private var freezeFabDragY = 0f
@@ -114,7 +138,7 @@ class MainActivity : LoadingActivity() {
         } catch (e: Exception) {
             Log.e(TAG, "Critical error in onCreate: ${e.message}")
             
-            showErrorDialog("Failed to initialize app: ${e.message}")
+            showErrorDialog(getString(R.string.init_failed, e.message ?: ""))
         }
     }
 
@@ -223,13 +247,10 @@ class MainActivity : LoadingActivity() {
     private fun showStoragePermissionDialog() {
         try {
             MaterialDialog(this).show {
-                title(text = "Storage Permission Required")
-                message(
-                        text =
-                                "This app needs 'All Files Access' permission to properly run sandboxed apps. Without this permission, some apps may not work correctly.\n\nPlease grant permission in the next screen."
-                )
-                positiveButton(text = "Grant Permission") { openAllFilesAccessSettings() }
-                negativeButton(text = "Later") { Log.w(TAG, "User postponed storage permission") }
+                title(res = R.string.storage_permission_title)
+                message(res = R.string.storage_permission_message)
+                positiveButton(res = R.string.grant_permission) { openAllFilesAccessSettings() }
+                negativeButton(res = R.string.later) { Log.w(TAG, "User postponed storage permission") }
                 cancelable(false)
             }
         } catch (e: Exception) {
@@ -340,9 +361,9 @@ class MainActivity : LoadingActivity() {
     private fun showErrorDialog(message: String) {
         try {
             MaterialDialog(this).show {
-                title(text = "Error")
+                title(res = R.string.error_title)
                 message(text = message)
-                positiveButton(text = "OK") { finish() }
+                positiveButton(res = android.R.string.ok) { finish() }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error showing error dialog: ${e.message}")
@@ -773,15 +794,15 @@ class MainActivity : LoadingActivity() {
     private fun updateUserRemark(userId: Int) {
         try {
             var remark =
-                    AppManager.mRemarkSharedPreferences.getString("Remark$userId", "User $userId")
-            if (remark.isNullOrEmpty()) {
-                remark = "User $userId"
+                    AppManager.mRemarkSharedPreferences.getString("Remark$userId", null)
+            if (remark.isNullOrEmpty() || remark == "User $userId") {
+                remark = getString(R.string.profile_user_label, userId)
             }
 
             viewBinding.toolbarLayout.toolbar.subtitle = remark
         } catch (e: Exception) {
             Log.e(TAG, "Error updating user remark: ${e.message}")
-            viewBinding.toolbarLayout.toolbar.subtitle = "User $userId"
+            viewBinding.toolbarLayout.toolbar.subtitle = getString(R.string.profile_user_label, userId)
         }
     }
 
@@ -838,6 +859,64 @@ class MainActivity : LoadingActivity() {
         targetFragment.installApk(source)
     }
 
+    private fun exportProfileSnapshot(userId: Int, destination: Uri) {
+        val remark = AppManager.mRemarkSharedPreferences
+            .getString("Remark$userId", null) ?: getString(R.string.profile_user_label, userId)
+        showLoading()
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    ProfileSnapshot.export(applicationContext, destination, userId, remark)
+                }
+                toast(getString(R.string.snapshot_export_success, userId, result.appCount))
+            } catch (e: Throwable) {
+                Log.e(TAG, "Snapshot export failed", e)
+                toast(getString(R.string.snapshot_export_failed, e.message ?: ""))
+            } finally {
+                hideLoading()
+            }
+        }
+    }
+
+    private fun confirmImportProfileSnapshot(userId: Int, source: Uri) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.snapshot_import_title, userId))
+            .setMessage(getString(R.string.snapshot_import_message, userId))
+            .setPositiveButton(R.string.done) { _, _ -> importProfileSnapshot(userId, source) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun importProfileSnapshot(userId: Int, source: Uri) {
+        showLoading()
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    ProfileSnapshot.import(applicationContext, source, userId)
+                }
+                if (result.remark.isNotBlank()) {
+                    AppManager.mRemarkSharedPreferences.edit {
+                        putString("Remark$userId", result.remark)
+                    }
+                }
+                updateUserRemark(userId)
+                scanUser()
+                supportFragmentManager.fragments.filterIsInstance<AppsFragment>()
+                    .firstOrNull { it.userID == userId }
+                    ?.let { fragment ->
+                        // Refresh the app list for the restored profile.
+                        fragment.view?.post { fragment.refreshApps() }
+                    }
+                toast(getString(R.string.snapshot_import_success, userId, result.appCount))
+            } catch (e: Throwable) {
+                Log.e(TAG, "Snapshot import failed", e)
+                toast(getString(R.string.snapshot_import_failed, e.message ?: ""))
+            } finally {
+                hideLoading()
+            }
+        }
+    }
+
     override fun onCreateOptionsMenu(menu: Menu?): Boolean {
         try {
             menuInflater.inflate(R.menu.menu_main, menu)
@@ -849,29 +928,62 @@ class MainActivity : LoadingActivity() {
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        try {
-            when (item.itemId) {
-                R.id.main_setting -> {
-                    SettingActivity.start(this)
-                }
-                R.id.fake_location -> {
-                    
-                    val intent = Intent(this, FakeManagerActivity::class.java)
-                    intent.putExtra("userID", currentUser)
-                    startActivity(intent)
-                }
-                R.id.device_spoofing -> {
-                    DeviceSpoofingActivity.start(this, currentUser)
-                }
-                R.id.blackbox_gallery -> {
-                    BlackBoxGalleryActivity.start(this, currentUser)
-                }
+        return try {
+            if (item.itemId == R.id.function_menu) {
+                showFunctionMenu()
+                true
+            } else {
+                super.onOptionsItemSelected(item)
             }
-
-            return true
         } catch (e: Exception) {
             Log.e(TAG, "Error handling menu item selection: ${e.message}")
-            return false
+            false
         }
+    }
+
+    /** Main function list: icon + title + subtitle per entry. */
+    private fun showFunctionMenu() {
+        data class Entry(val icon: Int, val title: Int, val subtitle: Int, val action: () -> Unit)
+        val entries = listOf(
+            Entry(R.drawable.ic_menu_location, R.string.fake_location_title, R.string.menu_fake_location_sub) {
+                val intent = Intent(this, FakeManagerActivity::class.java)
+                intent.putExtra("userID", currentUser)
+                startActivity(intent)
+            },
+            Entry(R.drawable.ic_menu_device, R.string.device_spoofing, R.string.menu_device_sub) {
+                DeviceSpoofingActivity.start(this, currentUser)
+            },
+            Entry(R.drawable.ic_menu_gallery, R.string.blackbox_gallery_menu, R.string.menu_gallery_sub) {
+                BlackBoxGalleryActivity.start(this, currentUser)
+            },
+            Entry(R.drawable.ic_menu_export, R.string.menu_snapshot_export, R.string.menu_snapshot_export_sub) {
+                snapshotTargetUserId = currentUser
+                snapshotExportDestination.launch("profile-user$currentUser.vpcsnap")
+            },
+            Entry(R.drawable.ic_menu_import, R.string.menu_snapshot_import, R.string.menu_snapshot_import_sub) {
+                snapshotTargetUserId = currentUser
+                snapshotImportSource.launch(arrayOf("*/*"))
+            },
+            Entry(R.drawable.ic_menu_settings, R.string.setting, R.string.menu_setting_sub) {
+                SettingActivity.start(this)
+            }
+        )
+        val adapter = object : android.widget.ArrayAdapter<Entry>(
+            this, R.layout.item_function_menu, entries
+        ) {
+            override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View {
+                val view = convertView ?: layoutInflater.inflate(R.layout.item_function_menu, parent, false)
+                val entry = entries[position]
+                view.findViewById<android.widget.ImageView>(R.id.menu_icon).setImageResource(entry.icon)
+                view.findViewById<android.widget.TextView>(R.id.menu_title).setText(entry.title)
+                view.findViewById<android.widget.TextView>(R.id.menu_subtitle).setText(entry.subtitle)
+                return view
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.function_menu)
+            .setAdapter(adapter) { _, which -> entries[which].action() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 }

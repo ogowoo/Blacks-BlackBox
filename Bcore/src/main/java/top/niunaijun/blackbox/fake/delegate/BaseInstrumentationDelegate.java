@@ -28,6 +28,7 @@ import android.view.MotionEvent;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.utils.Reflector;
 
 public class BaseInstrumentationDelegate extends Instrumentation {
@@ -549,7 +550,78 @@ public class BaseInstrumentationDelegate extends Instrumentation {
         return requestCode >= 0 ? new ActivityResult(Activity.RESULT_CANCELED, null) : null;
     }
 
+
+    private static final String ACTION_REQUEST_PERMISSIONS =
+            "android.content.pm.action.REQUEST_PERMISSIONS";
+    private static final String EXTRA_REQUEST_PERMISSIONS_NAMES =
+            "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
+    private static final String EXTRA_REQUEST_PERMISSIONS_RESULTS =
+            "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+
+    private static boolean isLocationPermission(String permission) {
+        return android.Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                || android.Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)
+                || "android.permission.ACCESS_BACKGROUND_LOCATION".equals(permission);
+    }
+
+    /**
+     * Runtime-permission requests launch the system permission
+     * controller activity (Activity.requestPermissions and the AndroidX
+     * RequestPermission contracts both build an
+     * ACTION_REQUEST_PERMISSIONS intent and wait for its result). That
+     * activity cannot grant a virtual package inside the container, so
+     * the request either never shows or never calls back.
+     *
+     * When virtual location is on and every requested permission is a
+     * location permission, answer synchronously with a granted result:
+     * returning an ActivityResult from execStartActivity makes the
+     * framework dispatch onActivityResult, which Activity translates
+     * into onRequestPermissionsResult (and AndroidX contracts parse
+     * the same extras). Mixed or non-location requests, and requests
+     * while virtual location is off, fall through to the real flow.
+     */
+    private ActivityResult interceptLocationPermissionRequest(Intent intent, int requestCode) {
+        try {
+            if (intent == null || requestCode < 0
+                    || !ACTION_REQUEST_PERMISSIONS.equals(intent.getAction())) {
+                return null;
+            }
+            String[] permissions = intent.getStringArrayExtra(EXTRA_REQUEST_PERMISSIONS_NAMES);
+            if (permissions == null || permissions.length == 0) {
+                return null;
+            }
+            for (String permission : permissions) {
+                if (!isLocationPermission(permission)) {
+                    return null;
+                }
+            }
+            if (!BLocationManager.isFakeLocationEnable()) {
+                return null;
+            }
+            String guestPackage = BActivityThread.getAppPackageName();
+            int userId = BActivityThread.getUserId();
+            if (guestPackage == null || !BlackBoxCore.get().isInstalled(guestPackage, userId)) {
+                return null;
+            }
+            int[] results = new int[permissions.length];
+            java.util.Arrays.fill(results, PackageManager.PERMISSION_GRANTED);
+            Intent data = new Intent();
+            data.putExtra(EXTRA_REQUEST_PERMISSIONS_NAMES, permissions);
+            data.putExtra(EXTRA_REQUEST_PERMISSIONS_RESULTS, results);
+            Log.i(TAG, "Granting virtual location permission request for guest="
+                    + guestPackage + ", permissions=" + java.util.Arrays.toString(permissions));
+            return new ActivityResult(Activity.RESULT_OK, data);
+        } catch (Throwable e) {
+            Log.w(TAG, "location permission intercept failed: " + e.getMessage());
+            return null;
+        }
+    }
+
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Activity activity, Intent intent, int i, Bundle bundle) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }
@@ -568,6 +640,10 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, String str, Intent intent, int i, Bundle bundle) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }
@@ -586,6 +662,10 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Fragment fragment, Intent intent, int i) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }
@@ -603,6 +683,10 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Activity activity, Intent intent, int i) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }
@@ -620,6 +704,10 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Fragment fragment, Intent intent, int i, Bundle bundle) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }
@@ -639,6 +727,10 @@ public class BaseInstrumentationDelegate extends Instrumentation {
 
     @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
     public ActivityResult execStartActivity(Context context, IBinder iBinder, IBinder iBinder2, Activity activity, Intent intent, int i, Bundle bundle, UserHandle userHandle) throws Throwable {
+        ActivityResult permissionResult = interceptLocationPermissionRequest(intent, i);
+        if (permissionResult != null) {
+            return permissionResult;
+        }
         if (isGuestBrowserRoleRequest(intent)) {
             return cancelGuestBrowserRoleRequest(intent, i);
         }

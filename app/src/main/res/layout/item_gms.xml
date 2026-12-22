@@ -7,6 +7,13 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content">
 
+    <ImageView
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="8dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_menu_cloud" />
+
     <TextView
             android:id="@+id/tvTitle"
             android:layout_width="wrap_content"
@@ -30,7 +37,7 @@
             android:layout_height="40dp"
             android:layout_margin="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_menu_close_clear_cancel"
+            android:src="@drawable/ic_menu_delete"
             android:contentDescription="@string/wipe_gms"
             android:visibility="gone"
             tools:visibility="visible" />

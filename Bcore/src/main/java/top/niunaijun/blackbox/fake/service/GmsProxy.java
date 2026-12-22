@@ -120,12 +120,10 @@ public class GmsProxy extends BinderInvocationStub {
                 Slog.d(TAG, "GmsProxy: Handling authenticate call");
                 return method.invoke(who, args);
             } catch (Exception e) {
-                if (!gmsEnabled) {
-                    return null;
-                }
-                Slog.w(TAG, "GmsProxy: Authentication error, returning success", e);
-                
-                return createMockAuthResult();
+                // Honest failure: never fabricate an auth result. Apps
+                // must see the real GMS state (installed or not).
+                Slog.w(TAG, "GmsProxy: Authentication error", e);
+                return null;
             }
         }
     }
@@ -155,11 +153,9 @@ public class GmsProxy extends BinderInvocationStub {
                 Slog.d(TAG, "GmsProxy: Handling getToken call");
                 return method.invoke(who, args);
             } catch (Exception e) {
-                if (!gmsEnabled) {
-                    return null;
-                }
-                Slog.w(TAG, "GmsProxy: GetToken error, returning mock token", e);
-                return "mock_gms_token_" + System.currentTimeMillis();
+                // Honest failure: never fabricate a token.
+                Slog.w(TAG, "GmsProxy: GetToken error", e);
+                return null;
             }
         }
     }
@@ -195,14 +191,4 @@ public class GmsProxy extends BinderInvocationStub {
     }
 
     
-    private static Object createMockAuthResult() {
-        try {
-            
-            Class<?> bundleClass = Class.forName("android.os.Bundle");
-            return bundleClass.newInstance();
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to create mock auth result", e);
-            return null;
-        }
-    }
 }
