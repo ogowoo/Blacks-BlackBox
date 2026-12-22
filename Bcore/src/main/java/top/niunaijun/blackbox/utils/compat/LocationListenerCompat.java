@@ -85,6 +85,30 @@ public final class LocationListenerCompat {
         }
     }
 
+    public static void dispatchProviderEnabled(Object locationListener, String provider) {
+        if (locationListener == null) return;
+        // Modern ILocationListener AIDL (API 31+) reports provider state
+        // via onProviderEnabledChanged(String, boolean); the legacy
+        // onProviderEnabled(String) only exists on old interfaces.
+        // Calling only the legacy name silently no-ops on current
+        // framework builds, and some SDKs wait for the enabled event
+        // before accepting fixes.
+        try {
+            Method m = locationListener.getClass()
+                    .getMethod("onProviderEnabledChanged", String.class, boolean.class);
+            m.setAccessible(true);
+            m.invoke(locationListener, provider, true);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method m = locationListener.getClass().getMethod("onProviderEnabled", String.class);
+            m.setAccessible(true);
+            m.invoke(locationListener, provider);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static Dispatch buildDispatch(Class<?> listenerClass) {
         try {
             Dispatch found = findDispatch(listenerClass.getMethods());
@@ -153,17 +177,23 @@ public final class LocationListenerCompat {
             }
         }
 
-        if (locationMethod != null) {
-            locationMethod.setAccessible(true);
-            return new Dispatch(locationMethod, MODE_LOCATION, locationNeedsCallback);
+        // Modern ILocationListener AIDL delivers List<Location> (or a
+        // ParceledListSlice on some builds); the single-Location form is
+        // the legacy interface. Prefer list/slice when present: picking
+        // the single form on a proxy that exposes both can hit a stub
+        // path the guest ListenerTransport does not actually service,
+        // which looks like "registered but no callback ever arrives".
+        if (listMethod != null) {
+            listMethod.setAccessible(true);
+            return new Dispatch(listMethod, MODE_LIST, listNeedsCallback);
         }
         if (sliceMethod != null) {
             sliceMethod.setAccessible(true);
             return new Dispatch(sliceMethod, MODE_SLICE, sliceNeedsCallback);
         }
-        if (listMethod != null) {
-            listMethod.setAccessible(true);
-            return new Dispatch(listMethod, MODE_LIST, listNeedsCallback);
+        if (locationMethod != null) {
+            locationMethod.setAccessible(true);
+            return new Dispatch(locationMethod, MODE_LOCATION, locationNeedsCallback);
         }
 
         return null;

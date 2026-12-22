@@ -134,7 +134,7 @@ class BlackBoxLoader {
                                         userId: Int
                                 ) {
                                     try {
-                                        DeviceSpoofManager.applyToCurrentProcess(userId)
+                                        DeviceSpoofManager.applyToCurrentProcess(userId, context)
                                         Log.d(
                                                 TAG,
                                                 "beforeCreateApplication: pkg $packageName, processName $processName,userID:${BActivityThread.getUserId()}"
@@ -174,6 +174,7 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "afterApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
+                                        DeviceSpoofManager.applyAfterApplicationOnCreate(userId, application)
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
                                         Log.e(

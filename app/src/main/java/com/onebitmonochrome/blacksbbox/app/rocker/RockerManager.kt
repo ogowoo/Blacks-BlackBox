@@ -15,6 +15,7 @@ import top.niunaijun.blackbox.entity.location.BLocation
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager
 import com.onebitmonochrome.blacksbbox.app.App
 import com.onebitmonochrome.blacksbbox.widget.EnFloatView
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager
 
 
 
@@ -43,6 +44,13 @@ object RockerManager {
             if (!checkPermissions(application)) {
                 Log.w(TAG, "Required permissions not granted, RockerManager cannot initialize")
                 Log.w(TAG, "Please grant: ${getRequiredPermissions().joinToString(", ")}")
+                return
+            }
+
+            // Default OFF: only show when explicitly enabled on the
+            // Virtual Location page (it used to appear uninvited).
+            if (!VirtualParamsManager.isJoystickEnabled(userId)) {
+                Log.d(TAG, "Joystick overlay disabled by user setting, skipping")
                 return
             }
 
@@ -161,7 +169,7 @@ object RockerManager {
             val newLocation = BLocation(newLat, newLng)
 
             
-            BLocationManager.get().setLocation(userId, packageName, newLocation)
+            BLocationManager.get().setOwnLocation(userId, packageName, newLocation)
 
             Log.d(TAG, "Location updated - New: ${newLat}, ${newLng}")
         } catch (e: Exception) {

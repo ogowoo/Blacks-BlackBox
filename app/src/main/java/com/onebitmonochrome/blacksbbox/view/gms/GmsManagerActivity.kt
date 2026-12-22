@@ -2,8 +2,17 @@ package com.onebitmonochrome.blacksbbox.view.gms
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Switch
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.GmsCore
+import java.io.File
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import cbfg.rvadapter.RVAdapter
@@ -25,6 +34,14 @@ class GmsManagerActivity : LoadingActivity() {
 
     private val viewBinding: ActivityGmsBinding by inflate()
 
+    private var importTargetUserId: Int = 0
+
+    private val importComponentsLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNullOrEmpty()) return@registerForActivityResult
+            installUserSuppliedComponents(importTargetUserId, uris)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
@@ -32,6 +49,7 @@ class GmsManagerActivity : LoadingActivity() {
         initViewModel()
 
         initRecyclerView()
+        initGmsHeader()
     }
 
     private fun initViewModel() {
@@ -133,6 +151,136 @@ class GmsManagerActivity : LoadingActivity() {
         }
     }
 
+
+    /**
+     * Three GMS tiers (DESIGN.md section 5):
+     * 1. Clone from host - the per-profile switch below; only possible
+     *    when the host phone itself has Google Play services. The cloned
+     *    components keep their real Google signature.
+     * 2. User-supplied components - import component APKs the user
+     *    obtained themselves (e.g. extracted from their own device, or
+     *    microG). The container bundles and downloads nothing. There is
+     *    no signature spoofing: microG features that require signature
+     *    spoofing will not work, and Play Integrity / Wallet / banking
+     *    grade checks cannot pass in a container regardless of tier.
+     * 3. No GMS - many apps still run with reduced push/maps/login.
+     */
+    private fun initGmsHeader() {
+        val hostHasGms = try {
+            BlackBoxCore.get().isSupportGms
+        } catch (_: Throwable) {
+            false
+        }
+        viewBinding.gmsStatusText.text = getString(if (hostHasGms) R.string.gms_status_host else R.string.gms_status_no_host)
+        viewBinding.gmsImportButton.setOnClickListener {
+            val users = try {
+                BlackBoxCore.get().users.map { it.id }.sorted()
+            } catch (_: Throwable) {
+                listOf(0)
+            }
+            if (users.size == 1) {
+                importTargetUserId = users.first()
+                importComponentsLauncher.launch(arrayOf("*/*"))
+            } else {
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.gms_import_which_profile)
+                    .setItems(users.map { getString(R.string.profile_user_label, it) }.toTypedArray()) { _, which ->
+                        importTargetUserId = users[which]
+                        importComponentsLauncher.launch(arrayOf("*/*"))
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        }
+        viewBinding.gmsComponentsButton.setOnClickListener {
+            showComponentStatus()
+        }
+    }
+
+    private fun showComponentStatus() {
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                val users = try {
+                    BlackBoxCore.get().users.map { it.id }.sorted()
+                } catch (_: Throwable) {
+                    listOf(0)
+                }
+                buildString {
+                    for (userId in users) {
+                        append(getString(R.string.gms_component_profile, userId) + "\n")
+                        for (c in GmsCore.componentStatus(userId)) {
+                            append("  ${c.packageName}\n")
+                            append("    " + getString(R.string.gms_component_host) + ": " +
+                                if (c.onHost) getString(R.string.gms_yes) + " " + c.hostVersion else getString(R.string.gms_no))
+                            append("  " + getString(R.string.gms_component_container) + ": " +
+                                if (c.inContainer) getString(R.string.gms_yes) + " " + c.containerVersion else getString(R.string.gms_no) + "\n")
+                        }
+                    }
+                }
+            }
+            MaterialDialog(this@GmsManagerActivity).show {
+                title(res = R.string.gms_components_title)
+                message(text = text)
+                positiveButton(R.string.done)
+            }
+        }
+    }
+
+    private fun installUserSuppliedComponents(userId: Int, uris: List<Uri>) {
+        showLoading()
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                val lines = mutableListOf<String>()
+                // Framework first, then Play services, then Store: sort by
+                // the known component order after parsing package names.
+                data class Candidate(val file: File, val pkg: String)
+                val candidates = mutableListOf<Candidate>()
+                for ((index, uri) in uris.withIndex()) {
+                    try {
+                        val tmp = File(cacheDir, "gms-import-$index.apk")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
+                        } ?: throw IllegalStateException(getString(R.string.gms_import_cannot_open))
+                        val info = packageManager.getPackageArchiveInfo(tmp.absolutePath, 0)
+                            ?: throw IllegalStateException(getString(R.string.gms_import_not_apk))
+                        val pkg = info.packageName
+                        if (!GmsCore.isKnownGmsPackage(pkg)) {
+                            tmp.delete()
+                            lines.add(getString(R.string.gms_import_rejected_unknown, pkg))
+                        } else {
+                            candidates.add(Candidate(tmp, pkg))
+                        }
+                    } catch (e: Throwable) {
+                        lines.add(getString(R.string.gms_import_rejected_file, index + 1, e.message ?: ""))
+                    }
+                }
+                val order = GmsCore.CORE_COMPONENTS.toList()
+                candidates.sortBy { order.indexOf(it.pkg).let { i -> if (i < 0) order.size else i } }
+                for (candidate in candidates) {
+                    try {
+                        val result = BlackBoxCore.get()
+                            .installPackageAsUser(candidate.file, userId)
+                        lines.add(
+                            if (result.success) getString(R.string.gms_import_ok, candidate.pkg, userId)
+                            else getString(R.string.gms_import_failed, candidate.pkg, result.msg ?: "")
+                        )
+                    } catch (e: Throwable) {
+                        lines.add(getString(R.string.gms_import_failed, candidate.pkg, e.message ?: ""))
+                    } finally {
+                        candidate.file.delete()
+                    }
+                }
+                lines.joinToString("\n").ifBlank { getString(R.string.gms_import_nothing) }
+            }
+            hideLoading()
+            viewModel.getInstalledUser()
+            MaterialDialog(this@GmsManagerActivity).show {
+                title(res = R.string.gms_import_title)
+                message(text = report + "\n\n" + getString(R.string.gms_import_restart_hint, userId))
+                positiveButton(R.string.done)
+            }
+        }
+    }
 
     companion object{
         fun start(context: Context){

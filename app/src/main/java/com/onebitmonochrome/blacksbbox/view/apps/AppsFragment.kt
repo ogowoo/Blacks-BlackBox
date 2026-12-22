@@ -391,6 +391,9 @@ class AppsFragment : Fragment() {
                 try {
                     popupMenu = PopupMenu(requireContext(),view).also {
                         it.inflate(R.menu.app_menu)
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            it.setForceShowIcon(true)
+                        }
                         if (!AppFreezeManager.isGlobalAutoFreezeEnabled()) {
                             it.menu.removeItem(R.id.app_freeze_options)
                         }
@@ -500,6 +503,14 @@ class AppsFragment : Fragment() {
             .show()
     }
 
+    /** Reload this profile's app list (e.g. after a snapshot import). */
+    fun refreshApps() {
+        try {
+            viewModel.getInstalledApps(userID)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun showRestorePackagePicker() {
         try {
             AlertDialog.Builder(requireContext())
@@ -565,7 +576,7 @@ class AppsFragment : Fragment() {
             } else {
                 AlertDialog.Builder(requireContext())
                     .setTitle(R.string.restore_failed_title)
-                    .setMessage(failure ?: getString(R.string.restore_unknown_error))
+                    .setMessage(getString(R.string.restore_failed_message, failure ?: getString(R.string.restore_unknown_error)))
                     .setPositiveButton(R.string.done, null)
                     .show()
             }

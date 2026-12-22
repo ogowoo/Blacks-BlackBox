@@ -25,13 +25,23 @@ class FakeLocationAdapter : RVHolderFactory() {
         override fun setContent(item: FakeLocationBean, isSelected: Boolean, payload: Any?) {
             binding.icon.setImageDrawable(item.icon)
             binding.name.text = item.name
-            if (item.fakeLocation == null || item.fakeLocationPattern == BLocationManager.CLOSE_MODE) {
-                binding.fakeLocation.text = getString(R.string.real_location)
-            } else {
-                binding.fakeLocation.text =
-                    String.format("%f, %f", item.fakeLocation!!.latitude, item.fakeLocation!!.longitude)
+            val loc = item.fakeLocation
+            binding.fakeLocation.text = when (item.fakeLocationPattern) {
+                BLocationManager.OWN_MODE ->
+                    if (loc != null) String.format(
+                        getString(R.string.fake_app_status_own), loc.latitude.toString(), loc.longitude.toString()
+                    ) else getString(R.string.fake_app_status_own_empty)
+                BLocationManager.DISABLED_MODE -> getString(R.string.fake_app_status_off)
+                else -> {
+                    val unified = BLocationManager.get().getUnifiedLocation(item.userID)
+                    val on = BLocationManager.get().isUnifiedLocationEnabledForUser(item.userID)
+                    if (on && unified != null && !unified.isEmpty) String.format(
+                        getString(R.string.fake_app_status_global), unified.latitude.toString(), unified.longitude.toString()
+                    ) else getString(R.string.fake_app_status_global_off)
+                }
             }
-            binding.cornerLabel.visibility = View.VISIBLE
+            binding.cornerLabel.visibility =
+                if (item.fakeLocationPattern == BLocationManager.OWN_MODE) View.VISIBLE else View.INVISIBLE
 
         }
     }

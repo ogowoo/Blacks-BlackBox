@@ -35,6 +35,8 @@ import black.com.android.internal.telephony.BRITelephonyStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.entity.location.BCell;
+import top.niunaijun.blackbox.fake.device.TelephonySynth;
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -186,7 +188,17 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class getLine1NumberForDisplay extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "";
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : "";
+        }
+    }
+
+    @ProxyMethod("getMsisdnForDisplay")
+    public static class GetMsisdnForDisplay extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : "";
         }
     }
 
@@ -216,6 +228,8 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
                         BActivityThread.getUserId(), BActivityThread.getAppPackageName());
                 return toCellLocation(cell);
             }
+            // Real-location mode: real cell, even if a carrier preset
+            // is set (carrier identity spoofing is unaffected).
             return method.invoke(who, args);
         }
     }
@@ -228,6 +242,15 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
                 List<BCell> cells = BLocationManager.get().getAllCell(
                         BActivityThread.getUserId(), BActivityThread.getAppPackageName());
                 if (cells == null || cells.isEmpty()) {
+                    // Synthesize one virtual cell consistent with the
+                    // carrier preset; never fall through to real cells.
+                    VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+                    if (c.enabled) {
+                        List<CellInfo> synth = TelephonySynth.cellInfoList(c);
+                        if (synth != null) {
+                            return synth;
+                        }
+                    }
                     return Collections.emptyList();
                 }
                 List<CellInfo> cellInfo = new ArrayList<>(cells.size());
@@ -247,11 +270,115 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getAllCellInfoUsingSubId")
+    public static class GetAllCellInfoUsingSubId extends GetAllCellInfo {
+    }
+
+    /** Async cell info: answer the callback with the virtual cell. */
+    @ProxyMethod("requestCellInfoUpdate")
+    public static class RequestCellInfoUpdate extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            boolean fakeLocation = BLocationManager.isFakeLocationEnable();
+            if (!fakeLocation) {
+                return method.invoke(who, args);
+            }
+            List<CellInfo> cells = c.enabled ? TelephonySynth.cellInfoList(c) : null;
+            if (cells == null) {
+                cells = Collections.emptyList();
+            }
+            if (args != null) {
+                for (Object arg : args) {
+                    if (arg == null) continue;
+                    try {
+                        Method onCellInfo = arg.getClass().getMethod("onCellInfo", List.class);
+                        onCellInfo.invoke(arg, cells);
+                        return null;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
+    public static class SignalStrengthHook extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            if (c.enabled) {
+                Object synth = TelephonySynth.signalStrength();
+                if (synth != null) return synth;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSignalStrength")
+    public static class GetSignalStrength extends SignalStrengthHook {
+    }
+
+    @ProxyMethod("getSignalStrengthForSubscriber")
+    public static class GetSignalStrengthForSubscriber extends SignalStrengthHook {
+    }
+
+    public static class ServiceStateHook extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            if (c.enabled) {
+                return TelephonySynth.serviceState(c);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getServiceState")
+    public static class GetServiceState extends ServiceStateHook {
+    }
+
+    @ProxyMethod("getServiceStateForSubscriber")
+    public static class GetServiceStateForSubscriber extends ServiceStateHook {
+    }
+
+    @ProxyMethod("getDataState")
+    public static class GetDataState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return carrier().enabled
+                    ? TelephonyManager.DATA_CONNECTED : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("isNetworkRoaming")
+    public static class IsNetworkRoaming extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return carrier().enabled ? Boolean.FALSE : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimStateForSlotIndex")
+    public static class GetSimStateForSlotIndex extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            if (!c.enabled) return method.invoke(who, args);
+            int slot = args != null && args.length > 0 && args[0] instanceof Integer
+                    ? (Integer) args[0] : -1;
+            return slot == 0 ? c.simState : TelephonyManager.SIM_STATE_ABSENT;
+        }
+    }
+
     @ProxyMethod("getNetworkOperator")
     public static class GetNetworkOperator extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Log.d(TAG, "getNetworkOperator");
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            if (c.enabled) {
+                return c.mccMnc;
+            }
             return method.invoke(who, args);
         }
     }
@@ -260,6 +387,10 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetNetworkTypeForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            if (c.enabled) {
+                return c.networkType;
+            }
             try {
                 return method.invoke(who, args);
             } catch (Throwable e) {
@@ -296,6 +427,101 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
                 return neighboringCells;
             }
             return method.invoke(who, args);
+        }
+    }
+
+
+    // ---- Carrier / SIM spoofing (VirtualParamsManager) ----
+    // Method names are the ITelephony AIDL names TelephonyManager calls into.
+
+    private static VirtualParamsManager.Carrier carrier() {
+        return VirtualParamsManager.getCarrierForCurrentUser();
+    }
+
+    @ProxyMethod("getNetworkOperatorName")
+    public static class GetNetworkOperatorName extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.operatorName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimOperatorName")
+    public static class GetSimOperatorName extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.operatorName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimOperator")
+    public static class GetSimOperator extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.mccMnc : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkCountryIso")
+    public static class GetNetworkCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.countryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimCountryIso")
+    public static class GetSimCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.countryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimState")
+    public static class GetSimState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            return c.enabled ? c.simState : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getDataNetworkType")
+    public static class GetDataNetworkType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            if (c.enabled) {
+                return c.networkType;
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable e) {
+                return 0;
+            }
+        }
+    }
+
+    @ProxyMethod("getVoiceNetworkType")
+    public static class GetVoiceNetworkType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = carrier();
+            if (c.enabled) {
+                // Voice usually reports LTE even on NR data.
+                return c.networkType == 20 ? 13 : c.networkType;
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable e) {
+                return 0;
+            }
         }
     }
 

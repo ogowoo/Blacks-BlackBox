@@ -41,38 +41,120 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         replaceSystemService(Context.APP_OPS_SERVICE);
     }
 
+    /**
+     * "Allowed" result matching the AIDL method's declared return type.
+     * check methods return an int mode, but note/start methods
+     * (noteOperation/noteProxyOperation/startOperation/startProxyOperation)
+     * return android.app.SyncNotedAppOp on modern Android, whose opMode
+     * field carries the result (see newSyncNotedAppOp). Returning an
+     * Integer there makes the framework throw ClassCastException
+     * (PermissionChecker.noteOpNoThrow path). checkPackage is void.
+     */
+    static Object allowedResult(Method method, Object[] args) {
+        Class<?> returnType = method.getReturnType();
+        if (returnType == int.class || returnType == Integer.class) {
+            return AppOpsManager.MODE_ALLOWED;
+        }
+        if (returnType == boolean.class || returnType == Boolean.class) {
+            return true;
+        }
+        if (returnType == void.class || returnType == Void.class) {
+            return null;
+        }
+        if ("android.app.SyncNotedAppOp".equals(returnType.getName())) {
+            return newSyncNotedAppOp(args);
+        }
+        return null;
+    }
+
+    private static Object newSyncNotedAppOp(Object[] args) {
+        // Op code is the first int argument: noteOperation(code, uid, pkg, tag, ...),
+        // noteProxyOperation(code, attributionSource, ...),
+        // startOperation(token, code, uid, pkg, tag, ...),
+        // startProxyOperation(token, code, attributionSource, ...).
+        int op = -1;
+        String packageName = null;
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg == null) {
+                    continue;
+                }
+                if (op == -1 && arg instanceof Integer) {
+                    op = (Integer) arg;
+                }
+                if (packageName == null
+                        && "android.content.AttributionSource".equals(arg.getClass().getName())) {
+                    try {
+                        Object pkg = arg.getClass().getMethod("getPackageName").invoke(arg);
+                        if (pkg instanceof String) {
+                            packageName = (String) pkg;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (packageName == null) {
+                // note/startOperation carry packageName as the first String
+                // argument (before attributionTag/message).
+                for (Object arg : args) {
+                    if (arg instanceof String) {
+                        packageName = (String) arg;
+                        break;
+                    }
+                }
+            }
+        }
+        if (packageName == null) {
+            packageName = BlackBoxCore.getHostPkg();
+        }
+        try {
+            // Reflection: SyncNotedAppOp exists since API 30; avoid a hard
+            // class reference so older hosts don't fail verification.
+            // IMPORTANT: the 2-arg constructor (opCode, attributionTag)
+            // defaults opMode to MODE_IGNORED, so noteOpNoThrow reported
+            // DENIED_APP_OP even though checkOp said MODE_ALLOWED. Use the
+            // (opMode, opCode, attributionTag, packageName) constructor with
+            // MODE_ALLOWED, matching what AppOpsService returns.
+            Class<?> clazz = Class.forName("android.app.SyncNotedAppOp");
+            try {
+                return clazz.getConstructor(int.class, int.class, String.class, String.class)
+                        .newInstance(AppOpsManager.MODE_ALLOWED, op, null, packageName);
+            } catch (NoSuchMethodException e) {
+                return clazz.getConstructor(int.class, int.class, String.class)
+                        .newInstance(AppOpsManager.MODE_ALLOWED, op, null);
+            }
+        } catch (Throwable t) {
+            Slog.e(TAG, "AppOps: cannot construct SyncNotedAppOp", t);
+            return null;
+        }
+    }
+
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String methodName = method.getName();
-        
-        
-        
-        if (methodName.startsWith("check") || 
-            methodName.startsWith("note") || 
+
+        if (methodName.startsWith("check") ||
+            methodName.startsWith("note") ||
             methodName.startsWith("start")) {
             Slog.d(TAG, "AppOps invoke: Bypassing system for " + methodName + ", allowing operation");
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedResult(method, args);
         }
-        
-        
+
         if (methodName.startsWith("finish")) {
             Slog.d(TAG, "AppOps invoke: Bypassing system for " + methodName);
             return null;
         }
-        
-        
+
         try {
             MethodParameterUtils.replaceFirstAppPkg(args);
             MethodParameterUtils.replaceLastUid(args);
             return super.invoke(proxy, method, args);
         } catch (SecurityException e) {
-            
             Slog.w(TAG, "AppOps invoke: SecurityException caught for " + methodName + ", allowing operation", e);
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedResult(method, args);
         } catch (Exception e) {
             Slog.e(TAG, "AppOps invoke: Error in method " + methodName, e);
-            
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedResult(method, args);
         }
     }
 
@@ -85,7 +167,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class NoteProxyOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedResult(method, args);
         }
     }
 
@@ -93,8 +175,8 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class CheckPackage extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            
-            return AppOpsManager.MODE_ALLOWED;
+            // IAppOpsService.checkPackage returns void.
+            return null;
         }
     }
 
@@ -126,7 +208,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             
             Slog.d(TAG, "AppOps NoteOperation: Bypassing system check, allowing operation");
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedResult(method, args);
         }
     }
 

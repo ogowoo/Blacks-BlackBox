@@ -23,13 +23,11 @@ static OpenAtFunction orig_openat64 = nullptr;
 static FopenFunction orig_fopen = nullptr;
 static FopenFunction orig_fopen64 = nullptr;
 
+// Single blocked-path semantics for open/openat/fopen: exact system
+// locations only (IO::isBlockedSystemPath), rejected with ENOENT.
+// Guest-owned files whose names merely contain those substrings pass.
 static bool isBlockedPath(const char *pathname) {
-    return pathname != nullptr && (
-            strstr(pathname, "resource-cache") != nullptr ||
-            strstr(pathname, "@idmap") != nullptr ||
-            strstr(pathname, ".frro") != nullptr ||
-            strstr(pathname, "systemui") != nullptr ||
-            strstr(pathname, "data@resource-cache@") != nullptr);
+    return IO::isBlockedSystemPath(pathname);
 }
 
 static bool isNativeSavePath(const char *pathname) {

@@ -25,6 +25,7 @@ import top.niunaijun.blackbox.fake.service.ISensitiveContentProtectionManagerPro
 import top.niunaijun.blackbox.fake.service.ISettingsSystemProxy;
 import top.niunaijun.blackbox.fake.service.IConnectivityManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISystemSensorManagerProxy;
+import top.niunaijun.blackbox.fake.service.ISensorServerProxy;
 import top.niunaijun.blackbox.fake.service.IContentProviderProxy;
 import top.niunaijun.blackbox.fake.service.IXiaomiAttributionSourceProxy;
 import top.niunaijun.blackbox.fake.service.IXiaomiSettingsProxy;
@@ -170,6 +171,7 @@ public class HookManager {
         addInjector(new IContentProviderProxy());
         addInjector(new ISettingsSystemProxy());
         addInjector(new ISystemSensorManagerProxy());
+        addInjector(new ISensorServerProxy());
 
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 addInjector(new ICredentialManagerProxy());

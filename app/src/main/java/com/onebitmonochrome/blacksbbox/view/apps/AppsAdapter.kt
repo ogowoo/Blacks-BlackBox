@@ -81,7 +81,7 @@ class AppsAdapter : RVHolderFactory() {
                 binding.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                 binding.icon.clearColorFilter()
                 setIconSafely(item.icon, item.packageName)
-                binding.name.text = item.name.ifBlank { "Unknown App" }
+                binding.name.text = item.name.ifBlank { itemView.context.getString(R.string.unknown_app) }
 
                 if (item.isXpModule) {
                     binding.cornerLabel.visibility = View.VISIBLE
@@ -152,7 +152,7 @@ class AppsAdapter : RVHolderFactory() {
         private fun setSafeDefaults() {
             try {
                 binding.icon.setImageDrawable(createDefaultIcon())
-                binding.name.text = "Unknown App"
+                binding.name.text = itemView.context.getString(R.string.unknown_app)
                 binding.cornerLabel.visibility = View.INVISIBLE
             } catch (e: Exception) {
                 Log.e(TAG, "Error setting safe defaults: ${e.message}")
@@ -177,7 +177,7 @@ class AppsAdapter : RVHolderFactory() {
                     binding.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                     binding.icon.clearColorFilter()
                     binding.icon.setImageDrawable(ColorDrawable(DEFAULT_ICON_COLOR))
-                    binding.name.text = item.name.ifBlank { "Unknown App" }
+                    binding.name.text = item.name.ifBlank { itemView.context.getString(R.string.unknown_app) }
                 }
                 binding.cornerLabel.visibility = View.INVISIBLE
             } catch (e: Exception) {

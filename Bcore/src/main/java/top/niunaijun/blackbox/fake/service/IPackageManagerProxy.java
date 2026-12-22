@@ -29,9 +29,12 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.SamsungHealthCompat;
 import top.niunaijun.blackbox.fake.FakeCore;
+import top.niunaijun.blackbox.fake.device.VirtualEnvironment;
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
 import top.niunaijun.blackbox.media.BlackBoxMediaContract;
@@ -115,6 +118,30 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
     public IPackageManagerProxy() {
         super(BRActivityThread.get().sPackageManager().asBinder());
+    }
+
+    /**
+     * Report standard /data/user/0 data dirs for virtual apps instead
+     * of the container layout. Only data dirs are rewritten:
+     * sourceDir/nativeLibraryDir must stay real because the engine
+     * itself reads getApplicationInfo() in createPackageContext()
+     * during bind and builds the guest LoadedApk from it (mvp8 root
+     * cause of the launch flash-back with this switch on).
+     */
+    private static void rewritePaths(ApplicationInfo info) {
+        try {
+            int userId = VirtualParamsManager.currentUserId();
+            if (VirtualParamsManager.isStandardPathsEnabled(userId)) {
+                VirtualEnvironment.rewriteApplicationInfo(info, userId);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void rewritePaths(PackageInfo info) {
+        if (info != null) {
+            rewritePaths(info.applicationInfo);
+        }
     }
 
     @Override
@@ -379,6 +406,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         }
                     }
                 }
+                rewritePaths(packageInfo);
                 return packageInfo;
             }
             if (AppSystemEnv.isOpenPackage(packageName)) {
@@ -563,6 +591,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<ApplicationInfo> installedApplications = BlackBoxCore.getBPackageManager().getInstalledApplications(flags, BlackBoxCore.getUserId());
+            if (installedApplications != null) {
+                for (ApplicationInfo info : installedApplications) {
+                    rewritePaths(info);
+                }
+            }
             return ParceledListSliceCompat.create(installedApplications);
         }
     }
@@ -574,6 +607,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<PackageInfo> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackages(flags, BlackBoxCore.getUserId());
+            if (installedPackages != null) {
+                for (PackageInfo info : installedPackages) {
+                    rewritePaths(info);
+                }
+            }
             return ParceledListSliceCompat.create(installedPackages);
         }
     }
@@ -594,6 +632,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BlackBoxCore.getUserId());
             if (applicationInfo != null) {
+                rewritePaths(applicationInfo);
                 return applicationInfo;
             }
             if (AppSystemEnv.isOpenPackage(packageName)) {
@@ -762,6 +801,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[1];
             
             
+            if (grantVirtualLocation(permission)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (isLocationPermission(permission)) {
+                // Real-location mode: the guest package does not exist
+                // in the real PM; the host package carries the grant.
+                args[1] = BlackBoxCore.getHostPkg();
+            }
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "SimpleAudioPermissionHook: Granting audio permission: " + permission + " to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;
@@ -792,6 +839,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[1];
             
             
+            if (grantVirtualLocation(permission)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (isLocationPermission(permission)) {
+                // Real-location mode: the guest package does not exist
+                // in the real PM; the host package carries the grant.
+                args[1] = BlackBoxCore.getHostPkg();
+            }
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "CheckSelfPermission: Granting audio permission: " + permission + " to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;
@@ -822,6 +877,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[1];
             
             
+            if (grantVirtualLocation(permission)) {
+                return false;
+            }
+            if (isLocationPermission(permission)) {
+                args[1] = BlackBoxCore.getHostPkg();
+            }
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for audio permission: " + permission);
                 return false;
@@ -855,8 +916,28 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             
             if (permissions != null) {
                 Slog.d(TAG, "RequestPermissions: Allowing permission request flow for: " + java.util.Arrays.toString(permissions));
+                // Virtual location on + location-only request: the
+                // permission is already virtually granted (checkPermission
+                // layers agree) and the Activity-level request is answered
+                // in BaseInstrumentationDelegate. Do not forward the
+                // virtual package name to the real package manager.
+                boolean allLocation = permissions.length > 0;
+                for (String permission : permissions) {
+                    if (!isLocationPermission(permission)) {
+                        allLocation = false;
+                        break;
+                    }
+                }
+                if (allLocation && grantVirtualLocation(permissions[0])) {
+                    return null;
+                }
+                if (allLocation) {
+                    // Real-location mode: let the system dialog grant
+                    // the host package, which carries real location.
+                    args[1] = BlackBoxCore.getHostPkg();
+                }
             }
-            
+
             return method.invoke(who, args);
         }
     }
@@ -872,6 +953,25 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     }
 
     
+
+    private static boolean isLocationPermission(String permission) {
+        return android.Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                || android.Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)
+                || "android.permission.ACCESS_BACKGROUND_LOCATION".equals(permission);
+    }
+
+    private static boolean grantVirtualLocation(String permission) {
+        // When virtual location is on, the container is the location
+        // provider: report the permission granted so SDKs start their
+        // listener instead of waiting on a system dialog that cannot
+        // grant a virtual package. AppOps already returns MODE_ALLOWED.
+        try {
+            return isLocationPermission(permission) && BLocationManager.isFakeLocationEnable();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isStorageOrMediaPermission(String permission) {
         if (permission == null) return false;
         

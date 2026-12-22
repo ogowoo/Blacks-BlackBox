@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import black.android.telephony.BRTelephonyManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
@@ -127,11 +128,45 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     }
 
 
+    @ProxyMethod("getIccSerialNumberForSubscriber")
+    public static class getIccSerialNumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            if (c.enabled && c.mccMnc.length() >= 5) {
+                return c.iccid();
+            }
+            return null;
+        }
+    }
+
+    @ProxyMethod("getSubscriberIdForSubscriber")
+    public static class getSubscriberIdForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            if (c.enabled && c.mccMnc.length() >= 5) {
+                return c.imsi();
+            }
+            return null;
+        }
+    }
+
     @ProxyMethod("getLine1NumberForSubscriber")
     public static class getLine1NumberForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return null;
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : null;
+        }
+    }
+
+    @ProxyMethod("getMsisdnForSubscriber")
+    public static class getMsisdnForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : null;
         }
     }
 }

@@ -32,6 +32,10 @@ import black.android.content.BRContentProviderHolderOreo;
 import black.android.content.BRContentProviderNative;
 import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofManager;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile;
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
@@ -47,6 +51,7 @@ import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.context.providers.ContentProviderStub;
@@ -842,7 +847,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 args[flagsIndex] = flags;
             }
 
-            return method.invoke(who, args);
+            Object result = method.invoke(who, args);
+            if (result instanceof Intent) {
+                VirtualParamsManager.applyBatterySpoof((Intent) result);
+            }
+            return result;
         }
 
         public int getReceiverIndex() {
@@ -897,7 +906,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[userIdIndex] = hostUserId;
                 }
             }
-            return method.invoke(who, args);
+            Object result = method.invoke(who, args);
+            if (result instanceof Intent) {
+                VirtualParamsManager.applyBatterySpoof((Intent) result);
+            }
+            return result;
         }
     }
 
@@ -954,12 +967,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
-    @ProxyMethod("checkPermission")
+    // Context.checkSelfPermission/checkPermission(pid,uid) does not call
+    // IActivityManager.checkPermission on modern Android: it goes through
+    // PermissionManager.checkPermission() -> checkPermissionUncached() ->
+    // am.checkPermissionForDevice(permission, pid, uid, deviceId).
+    // Hooking only "checkPermission" left checkSelfPermission seeing the
+    // real (denied) state while requestPermissions callbacks said granted.
+    @ProxyMethods({"checkPermission", "checkPermissionForDevice", "checkPermissionWithToken"})
     public static class checkPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
+            try {
+                if ((Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                        || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)
+                        || "android.permission.ACCESS_BACKGROUND_LOCATION".equals(permission))
+                        && BLocationManager.isFakeLocationEnable()) {
+                    return PackageManager.PERMISSION_GRANTED;
+                }
+            } catch (Throwable ignored) {
+            }
             if (permission.equals(Manifest.permission.ACCOUNT_MANAGER)
                     || permission.equals(Manifest.permission.SEND_SMS)) {
                 return PackageManager.PERMISSION_GRANTED;
@@ -1072,6 +1100,72 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return 0;
+        }
+    }
+
+    /**
+     * Report the preset device's RAM total. availMem/threshold are scaled
+     * by the same ratio so the numbers stay mutually consistent (avail
+     * never exceeds the virtual total).
+     */
+    @ProxyMethod("getMemoryInfo")
+    public static class GetMemoryInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            try {
+            if (!VirtualParamsManager.isHwMemoryEnabled(VirtualParamsManager.currentUserId())
+                    || args == null) {
+                return result;
+            }
+            for (Object arg : args) {
+                if (arg instanceof ActivityManager.MemoryInfo) {
+                    ActivityManager.MemoryInfo info = (ActivityManager.MemoryInfo) arg;
+                    DeviceSpoofProfile profile = DeviceSpoofManager.getProfileForCurrentUser();
+                    long virtualTotal = profile.ramTotalBytes();
+                    if (info.totalMem > 0 && virtualTotal > 0) {
+                        double ratio = (double) virtualTotal / (double) info.totalMem;
+                        info.availMem = Math.min(virtualTotal, Math.round(info.availMem * ratio));
+                        info.threshold = Math.round(info.threshold * ratio);
+                        info.lowMemory = info.availMem < info.threshold;
+                    }
+                    info.totalMem = virtualTotal;
+                    long gb = 1024L * 1024L * 1024L;
+                    info.advertisedMem = ((virtualTotal + gb - 1) / gb) * gb;
+                }
+            }
+            } catch (Throwable ignored) {
+                // Fail open: memory reporting must never break guest startup.
+            }
+            return result;
+        }
+    }
+
+    @ProxyMethod("getMemoryClass")
+    public static class GetMemoryClass extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            try {
+                return VirtualParamsManager.isHwMemoryEnabled(VirtualParamsManager.currentUserId())
+                        ? DeviceSpoofManager.getProfileForCurrentUser().memoryClassMb : result;
+            } catch (Throwable e) {
+                return result;
+            }
+        }
+    }
+
+    @ProxyMethod("getLargeMemoryClass")
+    public static class GetLargeMemoryClass extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            try {
+                return VirtualParamsManager.isHwMemoryEnabled(VirtualParamsManager.currentUserId())
+                        ? DeviceSpoofManager.getProfileForCurrentUser().largeMemoryClassMb : result;
+            } catch (Throwable e) {
+                return result;
+            }
         }
     }
 

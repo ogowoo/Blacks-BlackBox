@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.service;
 import android.os.IInterface;
 import android.content.Context;
 import android.os.Process;
+import android.util.Log;
 import android.view.WindowManager;
 
 import java.lang.reflect.Method;
@@ -47,13 +48,48 @@ public class IWindowSessionProxy extends BinderInvocationStub {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if (method != null && "addToDisplayAsUser".equals(method.getName())) {
-            rewriteRequestedUserId(args);
+            rewriteRequestedUserId(method, args);
         }
         return super.invoke(proxy, method, args);
     }
 
-    private static void rewriteRequestedUserId(Object[] args) {
-        if (args == null || args.length == 0) {
+    // IWindowSession.addToDisplayAsUser, AOSP frameworks/base (checked
+    // against main, the Android 17 era signature, 2026-12-22):
+    //   int addToDisplayAsUser(IWindow window, LayoutParams attrs,
+    //       int viewVisibility, int layerStackId, int userId,
+    //       int requestedVisibleTypes, out InputChannel, out InsetsState,
+    //       out InsetsSourceControl.Array, out Rect, out float[])
+    // Older variants (9-10 params, InsetsVisibilities/InsetsState instead
+    // of int requestedVisibleTypes, no attachedFrame/sizeCompatScale) keep
+    // the same leading five parameters, so userId is index 4 in every known
+    // signature. Rewrite only when the reflected signature matches that
+    // shape exactly; on any mismatch, leave the call untouched and log,
+    // rather than guessing (the old "last Integer" fallback could rewrite
+    // displayId/flags).
+    private static boolean isKnownAddToDisplayAsUserSignature(Method method, Object[] args) {
+        if (method == null || args == null) {
+            return false;
+        }
+        Class<?>[] types = method.getParameterTypes();
+        if (types.length != args.length || types.length < 9 || types.length > 11) {
+            return false;
+        }
+        return "android.view.IWindow".equals(types[0].getName())
+                && types[1] == WindowManager.LayoutParams.class
+                && types[2] == int.class
+                && types[3] == int.class
+                && types[4] == int.class
+                && args[1] instanceof WindowManager.LayoutParams
+                && args[2] instanceof Integer
+                && args[3] instanceof Integer
+                && args[4] instanceof Integer;
+    }
+
+    private static void rewriteRequestedUserId(Method method, Object[] args) {
+        if (!isKnownAddToDisplayAsUserSignature(method, args)) {
+            Log.w(TAG, "addToDisplayAsUser: unrecognized signature, not rewriting userId"
+                    + " (params=" + (method == null ? -1 : method.getParameterTypes().length)
+                    + ", args=" + (args == null ? -1 : args.length) + ")");
             return;
         }
 
@@ -63,25 +99,8 @@ public class IWindowSessionProxy extends BinderInvocationStub {
             return;
         }
 
-        // Heuristic: on modern Android, addToDisplayAsUser(...) places userId right after
-        // the initial (IWindow, LayoutParams, viewVisibility, displayId) arguments.
-        // That is typically index 4. Keep the older "last int" fallback for older signatures.
-        if (args.length > 4 && args[4] instanceof Integer) {
-            int requestedUserId = (Integer) args[4];
-            if (requestedUserId != hostUserId) {
-                args[4] = hostUserId;
-            }
-            return;
-        }
-
-        for (int i = args.length - 1; i >= 0; i--) {
-            if (args[i] instanceof Integer) {
-                int requestedUserId = (Integer) args[i];
-                if (requestedUserId != hostUserId) {
-                    args[i] = hostUserId;
-                }
-                break;
-            }
+        if ((Integer) args[4] != hostUserId) {
+            args[4] = hostUserId;
         }
     }
 
@@ -133,7 +152,7 @@ public class IWindowSessionProxy extends BinderInvocationStub {
     public static class AddToDisplayAsUser extends AddToDisplay {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            rewriteRequestedUserId(args);
+            rewriteRequestedUserId(method, args);
             return super.hook(who, method, args);
         }
     }
