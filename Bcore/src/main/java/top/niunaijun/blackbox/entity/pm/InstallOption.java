@@ -10,11 +10,23 @@ public class InstallOption implements Parcelable {
 
     public static final int FLAG_URI_FILE = 1 << 3;
 
+    /** Clone a host package by copying base + all host splits into the
+     *  container (ordinary storage install), instead of referencing the
+     *  host paths as a system package. Used for GMS components, whose
+     *  host installs are split packages. */
+    public static final int FLAG_CLONE_HOST_SPLITS = 1 << 2;
+
     public int flags = 0;
 
     public static InstallOption installBySystem() {
         InstallOption installOption = new InstallOption();
         installOption.flags = installOption.flags | FLAG_SYSTEM;
+        return installOption;
+    }
+
+    public static InstallOption installByCloneCopy() {
+        InstallOption installOption = new InstallOption();
+        installOption.flags = installOption.flags | FLAG_STORAGE | FLAG_CLONE_HOST_SPLITS;
         return installOption;
     }
 

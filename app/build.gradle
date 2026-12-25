@@ -17,6 +17,7 @@ def releaseSigningConfigured = [releaseStoreFilePath, releaseStorePassword, rele
         .every { it != null && !it.trim().isEmpty() }
 
 android {
+    lint { checkReleaseBuilds false; abortOnError false } // mvp51: lint dep not in local repo; non-debuggable build must not need it
 
     namespace 'com.onebitmonochrome.blacksbbox'
     compileSdk rootProject.ext.compileSdkVersion
@@ -55,6 +56,14 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // mvp51: guests share the host process, so a debuggable
+            // host turns CheckJNI on for every guest; native callers
+            // that are harmless on a real (non-debuggable) device
+            // abort the whole guest process (Xiaohongshu libtiny
+            // getProviderProperties). Ship non-debuggable.
+            debuggable false
+        }
         release {
             if (releaseSigningConfigured) {
                 signingConfig signingConfigs.release

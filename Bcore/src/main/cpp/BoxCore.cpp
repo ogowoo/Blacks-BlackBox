@@ -46,7 +46,14 @@ JNIEnv *ensureEnvCreated() {
 
 int BoxCore::getCallingUid(JNIEnv *env, int orig) {
     env = ensureEnvCreated();
-    return env->CallStaticIntMethod(VMEnv.NativeCoreClass, VMEnv.getCallingUidId, orig);
+    int result = env->CallStaticIntMethod(VMEnv.NativeCoreClass, VMEnv.getCallingUidId, orig);
+    // mvp52: never hand a pending exception back to the framework
+    // caller of Binder.getCallingUid; fall back to the real uid.
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return orig;
+    }
+    return result;
 }
 
 jstring BoxCore::redirectPathString(JNIEnv *env, jstring path) {

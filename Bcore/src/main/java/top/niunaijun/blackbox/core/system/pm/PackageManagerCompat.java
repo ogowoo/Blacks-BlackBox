@@ -13,12 +13,14 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.content.pm.PermissionInfo;
+import android.content.pm.Signature;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
 
+import java.io.File;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
@@ -35,6 +37,7 @@ import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.utils.BzArrayUtils;
 import top.niunaijun.blackbox.utils.BzFileUtils;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
+import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
 
 
 @SuppressLint({"SdCardPath", "NewApi"})
@@ -184,7 +187,28 @@ public class PackageManagerCompat {
                 for (int i = 0; i < N; i++) {
                     final String perm = p.requestedPermissions.get(i);
                     pi.requestedPermissions[i] = perm;
-                    
+                    // Install-time (normal) permissions are granted at
+                    // real install; report them granted so guests that
+                    // read requestedPermissionsFlags (WebView INTERNET
+                    // check among them) agree with checkPermission
+                    // (mvp32, Via ERR_CACHE_MISS).
+                    // mvp38: virtual system components also hold the
+                    // signature permissions they declare (BACKUP etc.);
+                    // keep requestedPermissionsFlags in agreement with
+                    // checkPermission. No getPackageInfo call here --
+                    // this runs inside generatePackageInfo itself.
+                    boolean virtualSystem = p.installOption.isFlag(InstallOption.FLAG_SYSTEM)
+                            || "com.android.vending".equals(p.packageName)
+                            || "com.google.android.gms".equals(p.packageName)
+                            || "com.google.android.gsf".equals(p.packageName);
+                    if (top.niunaijun.blackbox.utils.GuestPermissionUtils
+                            .isNormalProtection(perm)
+                            || (virtualSystem && top.niunaijun.blackbox.utils
+                                    .GuestPermissionUtils.isSignatureProtection(perm))) {
+                        pi.requestedPermissionsFlags[i] |=
+                                PackageInfo.REQUESTED_PERMISSION_GRANTED;
+                    }
+
 
 
 
@@ -197,25 +221,118 @@ public class PackageManagerCompat {
             base = BlackBoxCore.getContext().getPackageManager().getPackageInfo(p.packageName, flags);
         } catch (PackageManager.NameNotFoundException ignored) {
         }
-        if ((flags & PackageManager.GET_SIGNATURES) != 0) {
-            if (base == null) {
-                pi.signatures = p.mSignatures;
-            } else {
-                pi.signatures = base.signatures;
+        boolean wantSignatures = (flags & PackageManager.GET_SIGNATURES) != 0;
+        boolean wantSigningCerts = BuildCompat.isPie()
+                && (flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0;
+        if (wantSignatures || wantSigningCerts) {
+            // mvp25: never hand out an empty signature array when the
+            // caller asked for signatures. Cloned/imported packages can
+            // reach here with mSignatures empty (install path that did
+            // not collect certificates, or settings reload), and the
+            // host package may not exist at all (e.g. Play Store absent
+            // on the host while cloned into the container) -- GMS then
+            // reads signatures=[] for com.android.vending, its
+            // first-party (0p) verification fails, and addAccount
+            // throws "Only 0p apps are allowed to call this API" even
+            // though the cloned APK carries the real Google cert.
+            // Resolve from the container APK itself as last resort.
+            Signature[] signatures = resolveSignatures(p, base);
+            if (wantSignatures) {
+                pi.signatures = signatures;
             }
-        }
-        if (BuildCompat.isPie()) {
-            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                if (base == null) {
-                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
-                    pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
-                } else {
+            if (wantSigningCerts) {
+                if (base != null && base.signingInfo != null
+                        && base.signingInfo.getApkContentsSigners() != null
+                        && base.signingInfo.getApkContentsSigners().length > 0) {
                     pi.signingInfo = base.signingInfo;
+                } else if (signatures != null && signatures.length > 0) {
+                    try {
+                        PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
+                        BRPackageParserSigningDetails.get(signingDetails)._set_signatures(signatures);
+                        pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
+            android.util.Log.i("LoginDiag", "generatePackageInfo pkg=" + p.packageName
+                    + " flags=0x" + Integer.toHexString(flags)
+                    + " sigLen=" + (pi.signatures != null ? pi.signatures.length : -1)
+                    + " signingInfo=" + (pi.signingInfo != null)
+                    + " hostBase=" + (base != null));
         }
         return pi;
+    }
+
+    private static Signature[] resolveSignatures(BPackage p, PackageInfo base) {
+        if (p.mSignatures != null && p.mSignatures.length > 0) {
+            return p.mSignatures;
+        }
+        if (p.mSigningDetails != null && p.mSigningDetails.signatures != null
+                && p.mSigningDetails.signatures.length > 0) {
+            p.mSignatures = p.mSigningDetails.signatures;
+            return p.mSignatures;
+        }
+        if (base != null && base.signatures != null && base.signatures.length > 0) {
+            return base.signatures;
+        }
+        if (base != null && base.signingInfo != null) {
+            try {
+                Signature[] signers = base.signingInfo.getApkContentsSigners();
+                if (signers != null && signers.length > 0) {
+                    return signers;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // Last resort: parse the container APK in-process. The engine
+        // can read its own container files; the real system PM cannot
+        // (private host data dir), which is why the guest-side
+        // getPackageArchiveInfo fallback never filled these in.
+        Signature[] fromArchive = parseArchiveSignatures(p.baseCodePath);
+        if (fromArchive != null && fromArchive.length > 0) {
+            // Cache back so later queries (and checkSignatures) agree
+            // without re-parsing.
+            p.mSignatures = fromArchive;
+            if (p.mSigningDetails == null) {
+                p.mSigningDetails = new BPackage.SigningDetails(
+                        new PackageParser.SigningDetails());
+            }
+            p.mSigningDetails.signatures = fromArchive;
+            android.util.Log.i("LoginDiag", "resolveSignatures pkg=" + p.packageName
+                    + " filled from archive sigLen=" + fromArchive.length);
+            return fromArchive;
+        }
+        android.util.Log.w("LoginDiag", "resolveSignatures pkg=" + p.packageName
+                + " STILL EMPTY baseCodePath=" + p.baseCodePath);
+        return p.mSignatures;
+    }
+
+    public static Signature[] parseArchiveSignatures(String apkPath) {
+        if (apkPath == null) {
+            return null;
+        }
+        try {
+            File apk = new File(apkPath);
+            if (!apk.isFile()) {
+                return null;
+            }
+            PackageParser parser = PackageParserCompat.createParser(apk);
+            PackageParser.Package parsed = PackageParserCompat.parsePackage(parser, apk, 0);
+            if (parsed == null) {
+                return null;
+            }
+            PackageParserCompat.collectCertificates(parser, parsed, 0);
+            if (parsed.mSigningDetails != null && parsed.mSigningDetails.signatures != null
+                    && parsed.mSigningDetails.signatures.length > 0) {
+                return parsed.mSigningDetails.signatures;
+            }
+            if (parsed.mSignatures != null && parsed.mSignatures.length > 0) {
+                return parsed.mSignatures;
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("LoginDiag", "parseArchiveSignatures failed path=" + apkPath, t);
+        }
+        return null;
     }
 
     public static ActivityInfo generateActivityInfo(BPackage.Activity a, int flags, BPackageUserState state, int userId) {
@@ -327,6 +444,16 @@ public class PackageManagerCompat {
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
         ai.uid = p.mExtras.appId;
+        // System-installed / cloned GMS components keep FLAG_SYSTEM at
+        // the source so every PM path (not just proxy hooks) and the
+        // bound ApplicationInfo agree; GMS 0p checks read this (mvp22/23).
+        if (p.installOption.isFlag(InstallOption.FLAG_SYSTEM)
+                || "com.android.vending".equals(p.packageName)
+                || "com.google.android.gms".equals(p.packageName)
+                || "com.google.android.gsf".equals(p.packageName)) {
+            ai.flags |= ApplicationInfo.FLAG_SYSTEM
+                    | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+        }
         hydrateSplitApkPathsFromHost(ai);
 
 

@@ -48,10 +48,13 @@ JniHook/JniHook.cpp
 LOCAL_C_INCLUDES += $(LOCAL_PATH)
 LOCAL_CFLAGS += -Wno-error=format-security -fvisibility=hidden -ffunction-sections -fdata-sections -w -std=c++17
 LOCAL_CPPFLAGS += -Wno-error=format-security -fvisibility=hidden -ffunction-sections -fdata-sections -w -Werror -fms-extensions
-LOCAL_LDFLAGS += -Wl,--gc-sections,--strip-all,-z,max-page-size=16384
+LOCAL_LDFLAGS += -Wl,--gc-sections,--strip-all,-z,max-page-size=16384,--as-needed
 LOCAL_ARM_MODE := arm
 
 LOCAL_CPP_FEATURES := exceptions
 LOCAL_STATIC_LIBRARIES := libdobby xdl
-LOCAL_LDLIBS := -llog -landroid -lz
+# mvp51: only liblog symbols are referenced; -landroid/-lz added DT_NEEDED
+# that pulled libhwui->libcrypto into LD_PRELOAD child processes, where a
+# guest prefix libcrypto shadowed BoringSSL and bash failed to link.
+LOCAL_LDLIBS := -llog
 include $(BUILD_SHARED_LIBRARY)

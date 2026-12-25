@@ -16,6 +16,8 @@ import black.android.os.BRServiceManager;
 import java.net.InetAddress;
 
 import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
+import top.niunaijun.blackbox.utils.AttributionSourceUtils;
+import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -44,6 +46,47 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    // mvp33: WifiService checkPackage()s the calling package against the
+    // Binder uid (host uid). Guest package names were passed through
+    // untouched, so getConnectionInfo from GMS was rejected with
+    // "Package com.google.android.gms does not belong to 10619" and the
+    // UndeclaredThrowableException killed the process (mvp32 log
+    // 15:40:37.806). Sanitize every call like IConnectivityManagerProxy:
+    // installed guest package strings -> host package (from
+    // BlackBoxCore.getHostPkg() via MethodParameterUtils, not hardcoded),
+    // AttributionSource -> consistent (hostUid, hostPkg).
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (args != null) {
+            MethodParameterUtils.replaceAllAppPkg(args);
+            AttributionSourceUtils.fixAttributionSourceInArgs(args);
+        }
+        return super.invoke(proxy, method, args);
+    }
+
+    /** Empty WifiInfo via reflection (ctor is @hide); null if unavailable. */
+    static WifiInfo emptyWifiInfo() {
+        try {
+            java.lang.reflect.Constructor<WifiInfo> c =
+                    WifiInfo.class.getDeclaredConstructor();
+            c.setAccessible(true);
+            return c.newInstance();
+        } catch (Throwable t) {
+            Log.w(TAG, "empty WifiInfo unavailable: " + t);
+            return null;
+        }
+    }
+
+    /** Real call; null on any failure (caller supplies neutral value). */
+    static Object realCall(Object who, Method method, Object[] args) {
+        try {
+            return method.invoke(who, args);
+        } catch (Throwable t) {
+            Log.w(TAG, method.getName() + " real call failed, neutral fallback: " + t);
+            return null;
+        }
+    }
+
     @ProxyMethod("getConnectionInfo")
     public static class GetConnectionInfo extends MethodHook {
         
@@ -51,10 +94,19 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!BLocationManager.isFakeLocationEnable()) {
                 // Real-location mode: real SSID/BSSID (map SDKs use
-                // them for network location).
-                return method.invoke(who, args);
+                // them for network location). Neutral empty WifiInfo on
+                // failure instead of letting SecurityException kill the
+                // guest; framework callers dereference the result.
+                Object real = realCall(who, method, args);
+                return real != null ? real : emptyWifiInfo();
             }
-            WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
+            WifiInfo wifiInfo = (WifiInfo) realCall(who, method, args);
+            if (wifiInfo == null) {
+                // Disconnected / real call refused: still report the
+                // virtual AP identity below, never NPE on rewrite.
+                wifiInfo = emptyWifiInfo();
+            }
+            if (wifiInfo == null) return null;
             BRWifiInfo.get(wifiInfo)._set_mBSSID("ac:62:5a:82:65:c4");
             BRWifiInfo.get(wifiInfo)._set_mMacAddress("ac:62:5a:82:65:c4");
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded("BlackBox_Wifi"));
@@ -95,8 +147,18 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!BLocationManager.isFakeLocationEnable()) {
-                // Real-location mode: real scan results.
-                return method.invoke(who, args);
+                // Real-location mode: real scan results; empty on failure.
+                Object real = realCall(who, method, args);
+                if (real != null) return real;
+                List<ScanResult> empty = Collections.emptyList();
+                if (method.getReturnType() != null
+                        && !List.class.isAssignableFrom(method.getReturnType())) {
+                    try {
+                        return top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat.create(empty);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return empty;
             }
             // Virtual location effective: never leak real nearby APs
             // (they fingerprint the true location); report the single
@@ -126,7 +188,8 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!BLocationManager.isFakeLocationEnable()) {
-                return method.invoke(who, args);
+                Object real = realCall(who, method, args);
+                return real instanceof Boolean ? real : false;
             }
             return true;
         }

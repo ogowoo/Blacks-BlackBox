@@ -139,6 +139,45 @@ public class ActivityStack {
             sourceTask = sourceRecord.task;
         }
 
+        // mvp42: resolve activity-result linkage the way AOSP does.
+        // FLAG_ACTIVITY_FORWARD_RESULT means the new activity's result
+        // goes to the source activity's caller, with the source's
+        // request code; the source itself is out of the chain (sign-in
+        // redirectors finish immediately). The shadow/proxy intent
+        // never carried the flag and resultTo was overwritten with the
+        // source task top, so the first redirector's canceled/null
+        // result was queued and delivered to the original caller at
+        // the end of the flow (Play: "No new account added" after a
+        // fully successful sign-in). Plain startActivity
+        // (requestCode < 0) must not fabricate a result linkage.
+        boolean forwardResult = containsFlag(intent, Intent.FLAG_ACTIVITY_FORWARD_RESULT);
+        IBinder effectiveResultTo;
+        int effectiveRequestCode;
+        if (forwardResult && sourceRecord != null) {
+            effectiveResultTo = sourceRecord.resultTo;
+            effectiveRequestCode = sourceRecord.requestCode;
+            // Source leaves the result chain, as in AOSP.
+            sourceRecord.resultTo = null;
+            sourceRecord.requestCode = -1;
+        } else if (requestCode >= 0) {
+            effectiveResultTo = resultTo;
+            effectiveRequestCode = requestCode;
+        } else {
+            effectiveResultTo = null;
+            effectiveRequestCode = -1;
+        }
+        if (effectiveResultTo == null) {
+            effectiveRequestCode = -1;
+        }
+        ActivityRecord effectiveResultRecord =
+                findActivityRecordByToken(userId, effectiveResultTo);
+        Log.i("ResultDiag", "start cmp=" + ComponentUtils.toComponentName(activityInfo)
+                + " requestCode=" + requestCode
+                + " forwardResult=" + forwardResult
+                + " effectiveRequestCode=" + effectiveRequestCode
+                + " effectiveResultTo=" + (effectiveResultRecord != null
+                        ? effectiveResultRecord.component : null));
+
         String taskAffinity = ComponentUtils.getTaskAffinity(activityInfo);
 
         int launchModeFlags = 0;
@@ -164,7 +203,7 @@ public class ActivityStack {
 
         
         if (taskRecord == null || taskRecord.needNewTask()) {
-            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, effectiveResultTo, resultWho, effectiveRequestCode, flags, options, sourceRecord, launchModeFlags);
         }
         
         mAms.moveTaskToFront(taskRecord.id, 0);
@@ -270,19 +309,8 @@ public class ActivityStack {
             return 0;
         }
 
-        if (resultTo == null) {
-            ActivityRecord top = taskRecord.getTopActivityRecord();
-            if (top != null) {
-                resultTo = top.token;
-            }
-        } else if (sourceTask != null) {
-            ActivityRecord top = sourceTask.getTopActivityRecord();
-            if (top != null) {
-                resultTo = top.token;
-            }
-        }
         return startActivityInSourceTask(intent,
-                resolvedType, resultTo, resultWho, requestCode, flags, options, userId, topActivityRecord, activityInfo, launchModeFlags);
+                resolvedType, effectiveResultTo, resultWho, effectiveRequestCode, flags, options, userId, topActivityRecord, activityInfo, launchModeFlags);
     }
 
     private boolean deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
@@ -310,15 +338,25 @@ public class ActivityStack {
     }
 
     private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo
-            activityInfo, IBinder resultTo, int launchMode) {
-        ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, userId);
+            activityInfo, IBinder resultTo, String resultWho, int requestCode,
+            int flags, Bundle options, ActivityRecord sourceRecord, int launchMode) {
+        ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, requestCode, userId);
         Intent shadow = startActivityProcess(userId, intent, activityInfo, record);
 
-        shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 
+        if (resultTo != null && sourceRecord != null
+                && sourceRecord.processRecord != null
+                && sourceRecord.processRecord.appThread != null) {
+            // Result requested: go through host AMS with the caller's
+            // app thread so resultTo/requestCode linkage exists.
+            // MULTIPLE_TASK/NEW_DOCUMENT would sever it.
+            return realStartActivityLocked(sourceRecord.processRecord.appThread,
+                    shadow, null, resultTo, resultWho, requestCode, flags, options);
+        }
+        shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
         BlackBoxCore.getContext().startActivity(shadow);
         return 0;
     }
@@ -329,9 +367,9 @@ public class ActivityStack {
                                           int userId, ActivityRecord sourceRecord, ActivityInfo activityInfo, int launchMode) {
         if (sourceRecord == null || sourceRecord.processRecord == null
                 || sourceRecord.processRecord.appThread == null) {
-            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchMode);
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, resultWho, requestCode, flags, options, sourceRecord, launchMode);
         }
-        ActivityRecord selfRecord = newActivityRecord(intent, activityInfo, resultTo, userId);
+        ActivityRecord selfRecord = newActivityRecord(intent, activityInfo, resultTo, requestCode, userId);
         Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord);
         shadow.setAction(UUID.randomUUID().toString());
         shadow.addFlags(launchMode);
@@ -472,7 +510,12 @@ public class ActivityStack {
 
     ActivityRecord newActivityRecord(Intent intent, ActivityInfo info, IBinder resultTo,
                                      int userId) {
-        ActivityRecord targetRecord = ActivityRecord.create(intent, info, resultTo, userId);
+        return newActivityRecord(intent, info, resultTo, -1, userId);
+    }
+
+    ActivityRecord newActivityRecord(Intent intent, ActivityInfo info, IBinder resultTo,
+                                     int requestCode, int userId) {
+        ActivityRecord targetRecord = ActivityRecord.create(intent, info, resultTo, requestCode, userId);
         synchronized (mLaunchingActivities) {
             mLaunchingActivities.add(targetRecord);
             Message obtain = Message.obtain(mHandler, LAUNCH_TIME_OUT, targetRecord);

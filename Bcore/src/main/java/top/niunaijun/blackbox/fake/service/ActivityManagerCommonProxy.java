@@ -67,6 +67,19 @@ public class ActivityManagerCommonProxy {
             MethodParameterUtils.replaceFirstAppPkg(args);
             Intent intent = getIntent(args);
             Slog.d(TAG, "Hook in : " + intent);
+            // mvp40 ActDiag: one line per guest startActivity (component
+            // + action + caller only, no extras values) so a stuck
+            // sign-in flow shows exactly which activity was launched
+            // last and by whom. The existing Slog.d above did not
+            // appear in captured logcat.
+            try {
+                android.util.Log.i("ActDiag", "startActivity cmp="
+                        + (intent != null ? intent.getComponent() : null)
+                        + " pkg=" + (intent != null ? intent.getPackage() : null)
+                        + " act=" + (intent != null ? intent.getAction() : null)
+                        + " caller=" + BActivityThread.getAppPackageName());
+            } catch (Throwable ignored) {
+            }
             assert intent != null;
             
             

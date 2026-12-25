@@ -49,7 +49,7 @@ public class GmsCore {
         return GOOGLE_APP.contains(str) || GOOGLE_SERVICE.contains(str);
     }
 
-    private static InstallResult installPackages(Set<String> list, int userId) {
+    private static InstallResult installPackages(java.util.List<String> list, int userId) {
         BlackBoxCore blackBoxCore = BlackBoxCore.get();
         for (String packageName : list) {
             if (blackBoxCore.isInstalled(packageName, userId)) {
@@ -58,12 +58,17 @@ public class GmsCore {
             try {
                 BlackBoxCore.getContext().getPackageManager().getApplicationInfo(packageName, 0);
             } catch (PackageManager.NameNotFoundException e) {
-                
                 continue;
             }
-            InstallResult installResult = blackBoxCore.installPackageAsUser(packageName, userId);
+            // Host GMS components are split packages: copy base + all
+            // splits into the container via the ordinary storage-install
+            // path instead of the system-package path.
+            InstallResult installResult = blackBoxCore.clonePackageAsUser(packageName, userId);
             if (!installResult.success) {
-                return installResult;
+                String detail = installResult.msg == null ? "" : installResult.msg;
+                return new InstallResult().installError(packageName,
+                        "克隆 " + packageName + " 失败（复制 base+split 安装）："
+                                + detail);
             }
         }
         return new InstallResult();
@@ -155,10 +160,13 @@ public class GmsCore {
                             + "Use 'Install user-supplied GMS components' with "
                             + "component packages you obtained yourself.");
         }
-        Set<String> googleApps = new HashSet<>();
-
-        googleApps.addAll(GOOGLE_SERVICE);
-        googleApps.addAll(GOOGLE_APP);
+        // Deterministic order: core components first (framework, Play
+        // services, Store), then the remaining known components.
+        java.util.LinkedHashSet<String> ordered = new java.util.LinkedHashSet<>();
+        for (String pkg : CORE_COMPONENTS) ordered.add(pkg);
+        ordered.addAll(GOOGLE_SERVICE);
+        ordered.addAll(GOOGLE_APP);
+        java.util.List<String> googleApps = new java.util.ArrayList<>(ordered);
 
         InstallResult installResult = installPackages(googleApps, userId);
         if (!installResult.success) {

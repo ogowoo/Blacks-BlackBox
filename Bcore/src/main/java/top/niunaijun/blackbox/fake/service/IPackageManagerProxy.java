@@ -39,6 +39,7 @@ import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
 import top.niunaijun.blackbox.media.BlackBoxMediaContract;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.GuestPermissionUtils;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
@@ -379,14 +380,24 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
             
             
-            if ("com.android.vending".equals(packageName)) {
+            if ("com.android.vending".equals(packageName)
+                    && !BlackBoxCore.get().isInstalled(packageName, BlackBoxCore.getUserId())) {
+                // Play Store not cloned into this profile: report a
+                // placeholder so GMS availability checks pass, but
+                // always carry the host package's real signatures.
+                // Finsky self-update reads signatures[] unconditionally
+                // and crashes on a null array (mvp21 root cause).
                 PackageInfo fake = createFakeGooglePlayServicesPackageInfo();
-                // Privacy-first (OG): by default keep Play Store fully fake.
-                // If needed for compatibility, allow an explicit opt-in fallback.
-                if (shouldAttachSigningInfo(flags) && isHostSigningFallbackEnabled()) {
-                    PackageInfo real = tryGetRealHostPackageInfo(who, method, args);
-                    if (real != null) {
-                        attachSigningInfo(fake, real);
+                PackageInfo real = tryGetRealHostPackageInfo(who, method, args, flags);
+                if (real != null) {
+                    attachSigningInfo(fake, real);
+                    if (real.versionName != null) {
+                        fake.versionName = real.versionName;
+                    }
+                    fake.versionCode = real.versionCode;
+                    try {
+                        fake.setLongVersionCode(real.getLongVersionCode());
+                    } catch (Throwable ignored) {
                     }
                 }
                 return fake;
@@ -398,7 +409,8 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 if (packageInfo.requestedPermissions != null && packageInfo.requestedPermissionsFlags != null) {
                     for (int i = 0; i < packageInfo.requestedPermissions.length; i++) {
                         String perm = packageInfo.requestedPermissions[i];
-                        if (perm != null && (perm.equals(android.Manifest.permission.RECORD_AUDIO)
+                        if (perm != null && (GuestPermissionUtils.isNormalProtection(perm)
+                                || perm.equals(android.Manifest.permission.RECORD_AUDIO)
                                 || perm.equals("android.permission.FOREGROUND_SERVICE_MICROPHONE")
                                 || perm.equals(android.Manifest.permission.MODIFY_AUDIO_SETTINGS)
                                 || perm.equals(android.Manifest.permission.CAPTURE_AUDIO_OUTPUT))) {
@@ -406,6 +418,8 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         }
                     }
                 }
+                ensureSigningInfo(packageInfo, packageName, flags, who, method, args);
+                markSystemIfGms(packageInfo.applicationInfo);
                 rewritePaths(packageInfo);
                 return packageInfo;
             }
@@ -416,34 +430,153 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             return null;
         }
 
-        private boolean shouldAttachSigningInfo(int flags) {
-            // GET_SIGNATURES is deprecated but still used by some libs.
-            final int GET_SIGNATURES = 0x00000040;
-            // GET_SIGNING_CERTIFICATES replaces GET_SIGNATURES on P+.
-            final int GET_SIGNING_CERTIFICATES = 0x08000000;
-            return (flags & (GET_SIGNATURES | GET_SIGNING_CERTIFICATES)) != 0;
+        private static final int FLAG_GET_SIGNATURES = 0x00000040;
+        private static final int FLAG_GET_SIGNING_CERTIFICATES = 0x08000000;
+
+        private boolean isGmsComponent(String packageName) {
+            return "com.android.vending".equals(packageName)
+                    || "com.google.android.gms".equals(packageName)
+                    || "com.google.android.gsf".equals(packageName);
         }
 
-        private boolean isHostSigningFallbackEnabled() {
+        /**
+         * Guarantee non-empty signatures/signingInfo on every
+         * PackageInfo handed to a guest. The container PM only fills
+         * them when the caller passes GET_SIGNATURES /
+         * GET_SIGNING_CERTIFICATES, and the old vending placeholder
+         * never filled them at all; Finsky (and other GMS code)
+         * reads signatures[] without a null check and crashes.
+         * Source order: container package (cloned GMS keeps the host
+         * original signature, ordinary apps their APK signature),
+         * then the real host package, then the APK archive itself.
+         * GMS components always get signatures attached; other apps
+         * when they asked for them or already carry an empty array.
+         */
+        private void ensureSigningInfo(PackageInfo info, String packageName, int flags,
+                                       Object who, Method method, Object[] args) {
+            if (info == null) {
+                return;
+            }
+            boolean want = isGmsComponent(packageName)
+                    || (flags & (FLAG_GET_SIGNATURES | FLAG_GET_SIGNING_CERTIFICATES)) != 0
+                    || info.signatures != null;
+            if (!want) {
+                return;
+            }
+            boolean haveSignatures = info.signatures != null && info.signatures.length > 0;
+            boolean haveSigningInfo = false;
             try {
-                Context context = BlackBoxCore.getContext();
-                if (context == null) {
-                    return false;
-                }
-                String prefsName = context.getPackageName() + "_preferences";
-                return context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-                        .getBoolean("host_signing_fallback", false);
+                haveSigningInfo = info.signingInfo != null
+                        && info.signingInfo.getApkContentsSigners() != null
+                        && info.signingInfo.getApkContentsSigners().length > 0;
             } catch (Throwable ignored) {
             }
-            return false;
+            if (haveSignatures && haveSigningInfo) {
+                return;
+            }
+            int sigFlags = flags | FLAG_GET_SIGNATURES | FLAG_GET_SIGNING_CERTIFICATES;
+            try {
+                PackageInfo fromContainer = BlackBoxCore.getBPackageManager()
+                        .getPackageInfo(packageName, sigFlags, BlackBoxCore.getUserId());
+                attachSigningInfo(info, fromContainer);
+            } catch (Throwable ignored) {
+            }
+            if (info.signatures == null || info.signatures.length == 0 || info.signingInfo == null) {
+                attachSigningInfo(info, tryGetRealHostPackageInfo(who, method, args, sigFlags));
+            }
+            if ((info.signatures == null || info.signatures.length == 0 || info.signingInfo == null)
+                    && info.applicationInfo != null && info.applicationInfo.sourceDir != null) {
+                try {
+                    PackageInfo archive = BlackBoxCore.getPackageManager()
+                            .getPackageArchiveInfo(info.applicationInfo.sourceDir, sigFlags);
+                    attachSigningInfo(info, archive);
+                } catch (Throwable ignored) {
+                }
+            }
+            // mvp25: getPackageArchiveInfo above asks the real system
+            // PM to parse a file inside the host app's private data
+            // dir, which system_server cannot read -- it silently
+            // returns null, so cloned vending kept signatures=[] and
+            // GMS's 0p check failed. Parse the APK in-process instead
+            // (guest runs as host uid and can read the container file).
+            if ((info.signatures == null || info.signatures.length == 0)
+                    && info.applicationInfo != null && info.applicationInfo.sourceDir != null) {
+                try {
+                    android.content.pm.Signature[] fromArchive =
+                            top.niunaijun.blackbox.core.system.pm.PackageManagerCompat
+                                    .parseArchiveSignatures(info.applicationInfo.sourceDir);
+                    if (fromArchive != null && fromArchive.length > 0) {
+                        info.signatures = fromArchive;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            // Last resort for the GMS trio: they share the Google
+            // signer, and the host usually has at least gms installed
+            // even when vending is absent on the host. Same fallback
+            // hasSigningCertificate already uses.
+            if ((info.signatures == null || info.signatures.length == 0)
+                    && isGmsComponent(packageName)) {
+                for (String hostPkg : new String[]{"com.google.android.gms",
+                        "com.android.vending", "com.google.android.gsf"}) {
+                    try {
+                        PackageInfo host = BlackBoxCore.getContext().getPackageManager()
+                                .getPackageInfo(hostPkg,
+                                        PackageManager.GET_SIGNING_CERTIFICATES);
+                        attachSigningInfo(info, host);
+                    } catch (Throwable ignored) {
+                    }
+                    if (info.signatures != null && info.signatures.length > 0) {
+                        break;
+                    }
+                }
+            }
+            // Derive signingInfo from signatures if still missing, so
+            // both representations agree.
+            if (info.signingInfo == null && info.signatures != null
+                    && info.signatures.length > 0) {
+                try {
+                    android.content.pm.PackageParser.SigningDetails details =
+                            android.content.pm.PackageParser.SigningDetails.UNKNOWN;
+                    black.android.content.pm.BRPackageParserSigningDetails.get(details)
+                            ._set_signatures(info.signatures);
+                    info.signingInfo = black.android.content.pm.BRSigningInfo.get()._new(details);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (info.signatures == null) {
+                // Never hand back a null array: callers iterate it
+                // unchecked. Empty is still wrong, but survivable;
+                // the sources above should have filled real values.
+                info.signatures = new android.content.pm.Signature[0];
+            }
+            if (info.signatures.length == 0) {
+                Slog.w(TAG, "GetPackageInfo: no signatures available for " + packageName);
+            }
+            if (isGmsComponent(packageName)) {
+                android.util.Log.i("LoginDiag", "getPackageInfo pkg=" + packageName
+                        + " flags=0x" + Integer.toHexString(flags)
+                        + " sigLen=" + info.signatures.length
+                        + " signingInfo=" + (info.signingInfo != null)
+                        + " appUid=" + (info.applicationInfo != null
+                                ? info.applicationInfo.uid : -1)
+                        + " appFlags=0x" + (info.applicationInfo != null
+                                ? Integer.toHexString(info.applicationInfo.flags) : "?")
+                        + " inProcess=" + BActivityThread.getAppProcessName());
+            }
         }
 
-        private PackageInfo tryGetRealHostPackageInfo(Object who, Method method, Object[] args) {
+        private PackageInfo tryGetRealHostPackageInfo(Object who, Method method, Object[] args, int flags) {
             try {
                 Object[] argsCopy = args != null ? args.clone() : null;
-                if (argsCopy == null) {
+                if (argsCopy == null || argsCopy.length < 2) {
                     return null;
                 }
+                int wantFlags = flags | FLAG_GET_SIGNATURES | FLAG_GET_SIGNING_CERTIFICATES;
+                // IPackageManager flags are long on modern Android;
+                // preserve the boxed type or reflection invoke fails.
+                argsCopy[1] = argsCopy[1] instanceof Long
+                        ? (Object) Long.valueOf(wantFlags) : (Object) Integer.valueOf(wantFlags);
                 MethodParameterUtils.replaceUserIdIfNeeded(argsCopy, argsCopy.length - 1);
                 Object out = method.invoke(who, argsCopy);
                 return (out instanceof PackageInfo) ? (PackageInfo) out : null;
@@ -456,15 +589,30 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (target == null || source == null) {
                 return;
             }
+            if (source == null) {
+                return;
+            }
             try {
-                if (source.signingInfo != null) {
+                if (target.signingInfo == null && source.signingInfo != null) {
                     target.signingInfo = source.signingInfo;
                 }
             } catch (Throwable ignored) {
             }
             try {
-                if (source.signatures != null && source.signatures.length > 0) {
+                if ((target.signatures == null || target.signatures.length == 0)
+                        && source.signatures != null && source.signatures.length > 0) {
                     target.signatures = source.signatures;
+                }
+            } catch (Throwable ignored) {
+            }
+            // signingInfo present but legacy signatures[] missing
+            // (or vice versa): derive one from the other.
+            try {
+                if ((target.signatures == null || target.signatures.length == 0)
+                        && target.signingInfo != null
+                        && target.signingInfo.getApkContentsSigners() != null
+                        && target.signingInfo.getApkContentsSigners().length > 0) {
+                    target.signatures = target.signingInfo.getApkContentsSigners();
                 }
             } catch (Throwable ignored) {
             }
@@ -584,6 +732,269 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         }
     }
 
+
+    // Cloned GMS components are system apps on the host; inside the
+    // container they install as ordinary packages and lose
+    // FLAG_SYSTEM. GMS's authenticator checks the caller is a 0p
+    // (first-party/system) app and rejects addAccount otherwise
+    // ("Only 0p apps are allowed to call this API", mvp22).
+    static boolean isGmsComponentPkg(String packageName) {
+        return "com.android.vending".equals(packageName)
+                || "com.google.android.gms".equals(packageName)
+                || "com.google.android.gsf".equals(packageName);
+    }
+
+    static void markSystemIfGms(ApplicationInfo info) {
+        if (info != null && isGmsComponentPkg(info.packageName)) {
+            info.flags |= ApplicationInfo.FLAG_SYSTEM
+                    | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+        }
+    }
+
+    // mvp25 identity helpers: virtual uids/packages only exist in the
+    // container PM. Any identity query that passthroughs to the real
+    // PM with a virtual uid (10010) or a cloned package the host does
+    // not have answers for a different app (or nothing), which is how
+    // GMS's 0p verification kept failing without ever touching the
+    // checkSignatures/hasSigningCertificate hooks.
+    static String packageForVirtualUid(int uid) {
+        try {
+            if (uid == BlackBoxCore.getHostUid()) {
+                return BActivityThread.getAppPackageName();
+            }
+            String[] pkgs = BlackBoxCore.getBPackageManager().getPackagesForUid(uid);
+            if (pkgs != null && pkgs.length > 0) {
+                return pkgs[0];
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static android.content.pm.Signature[] containerSignatures(String pkg) {
+        if (pkg == null) {
+            return null;
+        }
+        try {
+            PackageInfo info = BlackBoxCore.getBPackageManager().getPackageInfo(pkg,
+                    PackageManager.GET_SIGNATURES | PackageManager.GET_SIGNING_CERTIFICATES,
+                    BlackBoxCore.getUserId());
+            if (info != null) {
+                if (info.signatures != null && info.signatures.length > 0) {
+                    return info.signatures;
+                }
+                if (info.signingInfo != null
+                        && info.signingInfo.getApkContentsSigners() != null
+                        && info.signingInfo.getApkContentsSigners().length > 0) {
+                    return info.signingInfo.getApkContentsSigners();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static boolean signaturesMatch(android.content.pm.Signature[] a,
+                                   android.content.pm.Signature[] b) {
+        if (a == null || b == null || a.length == 0 || b.length == 0) {
+            return false;
+        }
+        for (android.content.pm.Signature sa : a) {
+            for (android.content.pm.Signature sb : b) {
+                if (sa != null && sb != null
+                        && java.util.Arrays.equals(sa.toByteArray(), sb.toByteArray())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @ProxyMethod("checkSignatures")
+    public static class CheckSignatures extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String a = args != null && args.length > 0 ? String.valueOf(args[0]) : null;
+            String b = args != null && args.length > 1 ? String.valueOf(args[1]) : null;
+            // Cloned GMS components keep the host original Google
+            // signature, so they do match each other; the container
+            // PM cannot always prove it from stored settings.
+            if (isGmsComponentPkg(a) && isGmsComponentPkg(b)) {
+                android.util.Log.i("LoginDiag", "checkSignatures " + a + " vs " + b + " -> MATCH");
+                return PackageManager.SIGNATURE_MATCH;
+            }
+            // Container packages: compare container signatures. The
+            // real PM may not have the cloned package at all.
+            android.content.pm.Signature[] sigA = containerSignatures(a);
+            android.content.pm.Signature[] sigB = containerSignatures(b);
+            if (sigA != null || sigB != null) {
+                int result = signaturesMatch(sigA, sigB)
+                        ? PackageManager.SIGNATURE_MATCH
+                        : PackageManager.SIGNATURE_NO_MATCH;
+                android.util.Log.i("LoginDiag", "checkSignatures " + a + " vs " + b
+                        + " -> container " + result);
+                return result;
+            }
+            android.util.Log.i("LoginDiag", "checkSignatures " + a + " vs " + b + " -> passthrough");
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable t) {
+                return PackageManager.SIGNATURE_NO_MATCH;
+            }
+        }
+    }
+
+    @ProxyMethod("checkUidSignatures")
+    public static class CheckUidSignatures extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int uid1 = args != null && args.length > 0 ? MethodParameterUtils.toInt(args[0]) : -1;
+            int uid2 = args != null && args.length > 1 ? MethodParameterUtils.toInt(args[1]) : -1;
+            String a = packageForVirtualUid(uid1);
+            String b = packageForVirtualUid(uid2);
+            int result;
+            if (a != null && b != null) {
+                if ((isGmsComponentPkg(a) && isGmsComponentPkg(b)) || a.equals(b)
+                        || signaturesMatch(containerSignatures(a), containerSignatures(b))) {
+                    result = PackageManager.SIGNATURE_MATCH;
+                } else {
+                    result = PackageManager.SIGNATURE_NO_MATCH;
+                }
+            } else if (uid1 < android.os.Process.FIRST_APPLICATION_UID
+                    && uid2 < android.os.Process.FIRST_APPLICATION_UID) {
+                try {
+                    Object r = method.invoke(who, args);
+                    result = r instanceof Integer ? (Integer) r
+                            : PackageManager.SIGNATURE_NO_MATCH;
+                } catch (Throwable t) {
+                    result = PackageManager.SIGNATURE_NO_MATCH;
+                }
+            } else {
+                // Virtual uid unknown to the container: do not let the
+                // real PM answer for whatever host app owns that uid.
+                result = PackageManager.SIGNATURE_NO_MATCH;
+            }
+            android.util.Log.i("LoginDiag", "checkUidSignatures uid1=" + uid1 + " (" + a
+                    + ") uid2=" + uid2 + " (" + b + ") -> " + result
+                    + " inProcess=" + BActivityThread.getAppProcessName());
+            return result;
+        }
+    }
+
+    @ProxyMethod("getNameForUid")
+    public static class GetNameForUid extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int uid = args != null && args.length > 0 ? MethodParameterUtils.toInt(args[0]) : -1;
+            String name = packageForVirtualUid(uid);
+            if (name == null && uid >= 0
+                    && uid < android.os.Process.FIRST_APPLICATION_UID) {
+                try {
+                    Object r = method.invoke(who, args);
+                    name = r != null ? String.valueOf(r) : null;
+                } catch (Throwable ignored) {
+                }
+            }
+            // Unknown virtual uid: return null instead of the real
+            // PM's answer for a host app that happens to own the uid.
+            android.util.Log.i("LoginDiag", "getNameForUid uid=" + uid + " -> " + name
+                    + " inProcess=" + BActivityThread.getAppProcessName());
+            return name;
+        }
+    }
+
+    @ProxyMethod("getPackageGids")
+    public static class GetPackageGids extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String pkg = args != null && args.length > 0 ? String.valueOf(args[0]) : null;
+            try {
+                if (pkg != null && BlackBoxCore.get().isInstalled(pkg, BlackBoxCore.getUserId())) {
+                    return new int[0];
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable t) {
+                return new int[0];
+            }
+        }
+    }
+
+    @ProxyMethod("hasSigningCertificate")
+    public static class HasSigningCertificate extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Two overloads share this name: (String pkg, ...) and
+            // (int uid, ...). The uid form carries a VIRTUAL uid;
+            // passthrough to the real PM answers for a host app.
+            String pkg = null;
+            int uidArg = -1;
+            if (args != null && args.length > 0 && args[0] instanceof Number) {
+                uidArg = MethodParameterUtils.toInt(args[0]);
+                pkg = packageForVirtualUid(uidArg);
+            } else if (args != null && args.length > 0) {
+                pkg = String.valueOf(args[0]);
+            }
+            byte[] cert = args != null && args.length > 1 && args[1] instanceof byte[]
+                    ? (byte[]) args[1] : null;
+            int type = args != null && args.length > 2 ? MethodParameterUtils.toInt(args[2]) : -1;
+            boolean result = false;
+            if (cert != null && pkg != null) {
+                android.content.pm.Signature[] sigs = containerSignatures(pkg);
+                if (sigs != null) {
+                    for (android.content.pm.Signature sig : sigs) {
+                        if (sig != null && java.util.Arrays.equals(sig.toByteArray(), cert)) {
+                            result = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!result && uidArg < 0) {
+                try {
+                    Object r = method.invoke(who, args);
+                    result = Boolean.TRUE.equals(r);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!result && isGmsComponentPkg(pkg) && cert != null) {
+                // Cloned GMS components keep the host Google signature;
+                // the real PM cannot answer for the guest package, so
+                // compare against the host GMS components' certificates.
+                for (String hostPkg : new String[]{"com.google.android.gms",
+                        "com.android.vending", "com.google.android.gsf"}) {
+                    try {
+                        PackageInfo host = BlackBoxCore.getContext().getPackageManager()
+                                .getPackageInfo(hostPkg,
+                                        PackageManager.GET_SIGNING_CERTIFICATES);
+                        if (host != null && host.signingInfo != null) {
+                            android.content.pm.Signature[] sigs =
+                                    host.signingInfo.getApkContentsSigners();
+                            if (sigs != null) {
+                                for (android.content.pm.Signature sig : sigs) {
+                                    if (java.util.Arrays.equals(sig.toByteArray(), cert)) {
+                                        result = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (result) break;
+                }
+            }
+            android.util.Log.i("LoginDiag", "hasSigningCertificate pkg=" + pkg
+                    + " uidArg=" + uidArg
+                    + " type=" + type + " certLen=" + (cert != null ? cert.length : -1)
+                    + " -> " + result
+                    + " inProcess=" + BActivityThread.getAppProcessName());
+            return result;
+        }
+    }
+
     @ProxyMethod("getInstalledApplications")
     public static class GetInstalledApplications extends MethodHook {
 
@@ -593,10 +1004,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             List<ApplicationInfo> installedApplications = BlackBoxCore.getBPackageManager().getInstalledApplications(flags, BlackBoxCore.getUserId());
             if (installedApplications != null) {
                 for (ApplicationInfo info : installedApplications) {
+                    markSystemIfGms(info);
                     rewritePaths(info);
                 }
             }
-            return ParceledListSliceCompat.create(installedApplications);
+            return ParceledListSliceCompat.create(method, installedApplications);
         }
     }
 
@@ -608,11 +1020,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<PackageInfo> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackages(flags, BlackBoxCore.getUserId());
             if (installedPackages != null) {
+                GetPackageInfo filler = new GetPackageInfo();
                 for (PackageInfo info : installedPackages) {
+                    if (info != null) {
+                        filler.ensureSigningInfo(info, info.packageName, flags, who, null, null);
+                    }
+                    if (info != null) markSystemIfGms(info.applicationInfo);
                     rewritePaths(info);
                 }
             }
-            return ParceledListSliceCompat.create(installedPackages);
+            return ParceledListSliceCompat.create(method, installedPackages);
         }
     }
 
@@ -632,6 +1049,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BlackBoxCore.getUserId());
             if (applicationInfo != null) {
+                markSystemIfGms(applicationInfo);
                 rewritePaths(applicationInfo);
                 return applicationInfo;
             }
@@ -650,7 +1068,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toInt(args[2]);
             List<ProviderInfo> providers = BlackBoxCore.getBPackageManager().
                     queryContentProviders(BlackBoxCore.getAppProcessName(), BlackBoxCore.getBUid(), flags, BlackBoxCore.getUserId());
-            return ParceledListSliceCompat.create(providers);
+            return ParceledListSliceCompat.create(method, providers);
         }
     }
 
@@ -671,7 +1089,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                     resolves = filterOutSamsungAccountActivities(resolves);
                 }
                 if (BuildCompat.isN()) {
-                    return ParceledListSliceCompat.create(resolves);
+                    return ParceledListSliceCompat.create(method, resolves);
                 }
                 return resolves;
             }
@@ -698,7 +1116,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 return hostOut;
             }
             if (BuildCompat.isN()) {
-                return ParceledListSliceCompat.create(hostList);
+                return ParceledListSliceCompat.create(method, hostList);
             }
             return hostList;
         }
@@ -716,7 +1134,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
             
             if (BuildCompat.isN()) {
-                return ParceledListSliceCompat.create(resolves);
+                return ParceledListSliceCompat.create(method, resolves);
             }
 
             
@@ -755,7 +1173,26 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class CanRequestPackageInstalls extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
+            // mvp43: installs land in the container via the virtual
+            // installer, so the host app's REQUEST_INSTALL_PACKAGES
+            // state must not gate guest installers.
+            return true;
+        }
+    }
+
+    // mvp43: never hand guests the real PackageInstallerService --
+    // it checkPackage()s the guest installer package against the
+    // host uid and rejects every session call, so Play could not
+    // install anything. Sessions run against the virtual installer
+    // and commit into the container PM instead.
+    @ProxyMethod("getPackageInstaller")
+    public static class GetPackageInstaller extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object installer = VirtualPackageInstaller.asInterfaceProxy();
+            if (installer != null) {
+                return installer;
+            }
             return method.invoke(who, args);
         }
     }
@@ -764,13 +1201,17 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class GetPackagesForUid extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int uid = (Integer) args[0];
+            int origUid = (Integer) args[0];
+            int uid = origUid;
             if (uid == BlackBoxCore.getHostUid()) {
                 args[0] = BActivityThread.getBUid();
                 uid = (int) args[0];
             }
             String[] packagesForUid = BlackBoxCore.getBPackageManager().getPackagesForUid(uid);
             Slog.d(TAG, args[0] + " , " + BActivityThread.getAppProcessName() + " GetPackagesForUid: " + Arrays.toString(packagesForUid));
+            android.util.Log.i("LoginDiag", "getPackagesForUid origUid=" + origUid
+                    + " uid=" + uid + " -> " + Arrays.toString(packagesForUid)
+                    + " inProcess=" + BActivityThread.getAppProcessName());
             return packagesForUid;
         }
     }
@@ -789,7 +1230,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return ParceledListSliceCompat.create(method, new ArrayList<>());
         }
     }
 
@@ -802,6 +1243,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             
             
             if (grantVirtualLocation(permission)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            // Install-time (normal) guest permissions: granted as at real
+            // install; the real PM denies the unknown guest package,
+            // INTERNET included (WebView ERR_CACHE_MISS, mvp32).
+            if (GuestPermissionUtils.isVirtualGranted(packageName, permission)) {
                 return PackageManager.PERMISSION_GRANTED;
             }
             if (isLocationPermission(permission)) {
@@ -840,6 +1287,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             
             
             if (grantVirtualLocation(permission)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            // Install-time (normal) guest permissions: granted as at real
+            // install; the real PM denies the unknown guest package,
+            // INTERNET included (WebView ERR_CACHE_MISS, mvp32).
+            if (GuestPermissionUtils.isVirtualGranted(packageName, permission)) {
                 return PackageManager.PERMISSION_GRANTED;
             }
             if (isLocationPermission(permission)) {

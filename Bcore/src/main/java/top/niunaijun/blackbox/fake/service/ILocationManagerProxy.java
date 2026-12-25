@@ -129,6 +129,76 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         return null;
     }
 
+    /**
+     * Real-location passthrough that must never kill the guest process.
+     * Privileged guests (e.g. cloned GMS) set LocationRequest
+     * hideFromAppOps, which the real LocationManagerService rejects for
+     * the host uid with SecurityException(UPDATE_APP_OPS_STATS); GMS
+     * left it uncaught on a handler thread and the whole process died
+     * mid add-account bind (logcat 2026-12-23 14:52:00.242), hanging
+     * Play's login tap. Retry once with a cloned request whose
+     * hideFromAppOps is cleared (identity already sanitized by invoke);
+     * if the service still refuses, degrade to the neutral return
+     * instead of propagating a fatal exception into the guest.
+     */
+    static Object invokeRealLocation(Object who, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(who, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (!(e.getCause() instanceof SecurityException)) throw e.getCause();
+            Object[] retry = clearHideFromAppOps(args);
+            if (retry != null) {
+                try {
+                    Object r = method.invoke(who, retry);
+                    Log.i(TAG, method.getName() + " real call ok after clearing hideFromAppOps");
+                    return r;
+                } catch (java.lang.reflect.InvocationTargetException e2) {
+                    if (!(e2.getCause() instanceof SecurityException)) throw e2.getCause();
+                    Log.w(TAG, method.getName() + " real call still refused: " + e2.getCause());
+                }
+            } else {
+                Log.w(TAG, method.getName() + " real call refused: " + e.getCause());
+            }
+            return defaultReturn(method);
+        }
+    }
+
+    private static Object[] clearHideFromAppOps(Object[] args) {
+        if (args == null) return null;
+        Object[] copy = null;
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
+            if (a == null || !"android.location.LocationRequest".equals(a.getClass().getName())) continue;
+            try {
+                Object clone;
+                try {
+                    clone = a.getClass().getConstructor(a.getClass()).newInstance(a);
+                } catch (Throwable noCopyCtor) {
+                    clone = a;
+                }
+                boolean cleared = false;
+                try {
+                    Method m = clone.getClass().getDeclaredMethod("setHideFromAppOps", boolean.class);
+                    m.setAccessible(true);
+                    m.invoke(clone, false);
+                    cleared = true;
+                } catch (Throwable ignored) {
+                }
+                if (!cleared) {
+                    java.lang.reflect.Field f = clone.getClass().getDeclaredField("mHideFromAppOps");
+                    f.setAccessible(true);
+                    f.setBoolean(clone, false);
+                }
+                if (copy == null) copy = args.clone();
+                copy[i] = clone;
+            } catch (Throwable t) {
+                Log.w(TAG, "clearHideFromAppOps failed: " + t);
+                return null;
+            }
+        }
+        return copy;
+    }
+
     private static String safeGetInterfaceDescriptor(IBinder binder) {
         if (binder == null) {
             return null;
@@ -417,7 +487,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 return loc != null ? loc.convert2SystemLocation(providerArg(args)) : null;
             }
             // Real-location mode: forward to the host service.
-            return method.invoke(who, args);
+            return invokeRealLocation(who, method, args);
         }
     }
 
@@ -430,7 +500,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 BLocation loc = BLocationManager.getEffectiveLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
                 return loc != null ? loc.convert2SystemLocation(providerArg(args)) : null;
             }
-            return method.invoke(who, args);
+            return invokeRealLocation(who, method, args);
         }
     }
 
@@ -462,7 +532,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 return defaultReturn(method);
             }
             // Real-location mode: register with the host service.
-            return method.invoke(who, args);
+            return invokeRealLocation(who, method, args);
         }
     }
 
@@ -491,7 +561,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
                 return defaultReturn(method);
             }
-            return method.invoke(who, args);
+            return invokeRealLocation(who, method, args);
         }
     }
 
@@ -500,7 +570,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!BLocationManager.isFakeLocationEnable()) {
-                return method.invoke(who, args);
+                return invokeRealLocation(who, method, args);
             }
 
             BLocation loc = BLocationManager.getEffectiveLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
@@ -617,6 +687,10 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                     BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
                 }
             }
+            Log.i(TAG, "getProviderProperties provider="
+                    + (args != null && args.length > 0 ? args[0] : null)
+                    + " result=" + (providerProperties == null ? "null"
+                    : providerProperties.getClass().getName()));
             return providerProperties;
         }
     }

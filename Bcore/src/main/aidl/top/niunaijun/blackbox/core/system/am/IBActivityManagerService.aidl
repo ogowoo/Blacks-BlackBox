@@ -60,4 +60,15 @@ interface IBActivityManagerService {
     int getUidForIntentSender(in IBinder target, int userId);
 
     int startActivityWithResult(in Intent intent, int userId);
+
+    // mvp34: per-transaction Binder caller identity. Guest processes all
+    // share the host uid, so Binder.getCallingUid() in a guest must be
+    // resolved from the calling pid via the engine's process table.
+    // Appended at the end: existing transaction codes are unchanged.
+    int getBUidByPid(int pid);
+
+    // mvp35: stopSelf(startId) must reach the engine with its startId so
+    // a stale stop does not destroy a service with newer queued starts.
+    // Appended at the end: existing transaction codes are unchanged.
+    void stopServiceTokenWithStartId(in ComponentName className, in IBinder token, int startId, int userId);
 }

@@ -7,6 +7,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.IIntentReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -57,10 +59,13 @@ import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.context.providers.ContentProviderStub;
 import top.niunaijun.blackbox.fake.service.context.providers.VirtualMediaProviderStub;
 import top.niunaijun.blackbox.media.BlackBoxMediaContract;
+import top.niunaijun.blackbox.proxy.ProxyBroadcastReceiver;
 import top.niunaijun.blackbox.proxy.ProxyManifest;
+import top.niunaijun.blackbox.utils.IntentSanitizer;
 import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 import top.niunaijun.blackbox.proxy.record.ProxyPendingRecord;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.GuestPermissionUtils;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
@@ -125,7 +130,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             
             String methodName = method.getName();
             Slog.w(TAG, "ActivityManager invoke: SecurityException in " + methodName + ", returning safe default", e);
-            
+
+            // mvp33: never return null for a primitive return type -- the
+            // framework unboxes it and the guest dies with NPE
+            // (ActivityManager.getUidImportance -> getUidProcessState
+            // returned null here and killed GMS location, mvp32 log
+            // 15:40:37.805).
+            Class<?> rt = method.getReturnType();
+            if (rt == boolean.class) return false;
+            if (rt == int.class || rt == short.class || rt == byte.class) return 0;
+            if (rt == long.class) return 0L;
+            if (rt == float.class) return 0f;
+            if (rt == double.class) return 0d;
+            if (rt == char.class) return (char) 0;
+
             
             if (methodName.startsWith("set") || methodName.startsWith("update")) {
                 return null; 
@@ -142,6 +160,68 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             Slog.e(TAG, "ActivityManager invoke: Unexpected error in " + method.getName(), e);
             return super.invoke(proxy, method, args);
         }
+    }
+
+    // mvp34 CheckinDiag: service/provider routing decisions for the
+    // Google components (and any unresolved guest component) are logged
+    // so a checkin stall shows exactly where the intent/provider went:
+    // virtual delivery, host passthrough, or swallowed.
+    static boolean isDiagIntent(Intent intent) {
+        if (intent == null) return false;
+        StringBuilder sb = new StringBuilder();
+        if (intent.getComponent() != null) sb.append(intent.getComponent().flattenToString());
+        if (intent.getPackage() != null) sb.append(' ').append(intent.getPackage());
+        if (intent.getAction() != null) sb.append(' ').append(intent.getAction());
+        String v = sb.toString();
+        return v.contains("com.google.android.gms")
+                || v.contains("com.google.android.gsf")
+                || v.contains("com.android.vending")
+                || v.contains("chimera")
+                || v.contains("checkin")
+                || v.contains("Checkin");
+    }
+
+    static String describeIntent(Intent intent) {
+        if (intent == null) return "null";
+        return "cmp=" + (intent.getComponent() != null
+                        ? intent.getComponent().flattenToString() : "-")
+                + " pkg=" + intent.getPackage()
+                + " act=" + intent.getAction();
+    }
+
+    static boolean isGuestInstalled(String pkg) {
+        if (pkg == null) return false;
+        try {
+            return BlackBoxCore.get().isInstalled(pkg, BActivityThread.getUserId());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    // Explicit-component service intents to a disabled component: chimera
+    // services are commonly manifest-disabled and enabled dynamically;
+    // if the enabled-setting did not land in the container PM,
+    // resolveService(flags=0) returns null and the old code passed the
+    // intent to the real AMS, silently starting the HOST copy of the
+    // service (e.g. host GMS IntentOperation) while the container
+    // caller waits forever -- the checkin 10s timeout shape. Retry with
+    // MATCH_DISABLED_* for explicit components and deliver virtually.
+    static ResolveInfo resolveServiceWithDisabledFallback(Intent intent, String resolvedType, int userId) {
+        ResolveInfo ri = BlackBoxCore.getBPackageManager()
+                .resolveService(intent, 0, resolvedType, userId);
+        if (ri == null && intent != null && intent.getComponent() != null) {
+            ri = BlackBoxCore.getBPackageManager().resolveService(intent,
+                    PackageManager.MATCH_DISABLED_COMPONENTS
+                            | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS,
+                    resolvedType, userId);
+            if (ri != null) {
+                Log.i("CheckinDiag", "resolveService disabled-fallback hit "
+                        + describeIntent(intent) + " -> "
+                        + ri.serviceInfo.packageName + "/" + ri.serviceInfo.name
+                        + " enabled=" + ri.serviceInfo.enabled);
+            }
+        }
+        return ri;
     }
 
     @ProxyMethod("getContentProvider")
@@ -216,13 +296,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return content;
                 }
 
+                // GMS authorities pass through to the HOST provider only
+                // when the component is not cloned into this profile.
+                // Once cloned, routing to the host provider both bypasses
+                // the container copy and trips host permission checks
+                // (AppDoctorProvider requires INTERNAL_BROADCAST, denied
+                // for the container uid; mvp23). Cloned components serve
+                // their own providers via the virtual path below.
+                boolean gmsAuth = ((String) auth).contains("com.google.android.gms")
+                        || ((String) auth).contains("com.android.vending")
+                        || ((String) auth).contains("com.google.android.gsf");
+                boolean gmsCloned = gmsAuth && (BlackBoxCore.get().isInstalled(
+                                "com.google.android.gms", BActivityThread.getUserId())
+                        || BlackBoxCore.get().isInstalled(
+                                "com.android.vending", BActivityThread.getUserId())
+                        || BlackBoxCore.get().isInstalled(
+                                "com.google.android.gsf", BActivityThread.getUserId()));
                 if (auth.equals("settings")
                         || auth.equals("media")
                         || auth.equals("telephony")
-                        || ((String) auth).contains("com.google.android.gms")
-                        || ((String) auth).contains("com.android.vending")
-                        || ((String) auth).contains("com.google.android.gsf")
-                        || auth.equals("com.google.android.gms.chimera")
+                        || (gmsAuth && !gmsCloned)
                         || auth.equals("com.huawei.android.launcher.settings")
                         || auth.equals("com.hihonor.android.launcher.settings")) {
                     content = method.invoke(who, args);
@@ -235,7 +328,29 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             .resolveContentProvider(
                                     (String) auth, GET_META_DATA, BActivityThread.getUserId());
                     if (providerInfo == null) {
-                        
+                        // mvp34: a Google authority whose component is
+                        // not cloned into this profile (e.g.
+                        // com.google.android.gsf.gservices when GSF was
+                        // not cloned) used to return null here, so every
+                        // gservices read failed and android_id stayed 0
+                        // (Finsky "Unexpected android-id = 0"). The host
+                        // provider is the only copy that exists; pass
+                        // through to it instead of pretending the
+                        // provider does not exist. Cloned components
+                        // still serve their own providers virtually.
+                        if (gmsAuth) {
+                            Log.i("CheckinDiag", "getContentProvider auth=" + auth
+                                    + " no virtual provider, host passthrough"
+                                    + " caller=" + BActivityThread.getAppPackageName());
+                            content = method.invoke(who, args);
+                            if (content != null) {
+                                ContentProviderDelegate.update(content, (String) auth);
+                            }
+                            return content;
+                        }
+                        Log.i("CheckinDiag", "getContentProvider auth=" + auth
+                                + " unresolved, returning null caller="
+                                + BActivityThread.getAppPackageName());
                         return null;
                     }
 
@@ -247,9 +362,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                         providerInfo.packageName,
                                         providerInfo.processName,
                                         BActivityThread.getUserId());
-                        if (appConfig.bpid != BActivityThread.getAppPid()) {
-                            providerBinder = BlackBoxCore.getBActivityManager()
-                                    .acquireContentProviderClient(providerInfo);
+                        // mvp34: same-process providers used to skip the
+                        // acquire and then return null below (provider
+                        // in the caller's own process == does not
+                        // exist). Acquire unconditionally; the engine
+                        // returns the existing process record and the
+                        // provider binder is installed via its
+                        // bActivityThread like the cross-process case.
+                        boolean sameProcess = appConfig.bpid == BActivityThread.getAppPid();
+                        providerBinder = BlackBoxCore.getBActivityManager()
+                                .acquireContentProviderClient(providerInfo);
+                        if (isDiagIntent(new Intent().setPackage(providerInfo.packageName))
+                                || ((String) auth).contains("gsf")
+                                || ((String) auth).contains("gms")) {
+                            Log.i("CheckinDiag", "getContentProvider auth=" + auth
+                                    + " virtual provider=" + providerInfo.packageName
+                                    + "/" + providerInfo.name
+                                    + " process=" + providerInfo.processName
+                                    + " sameProcess=" + sameProcess
+                                    + " binder=" + (providerBinder != null)
+                                    + " caller=" + BActivityThread.getAppPackageName());
                         }
                         args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
                         args[getUserIndex()] = BlackBoxCore.getHostUserId();
@@ -263,9 +395,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             .field("provider")
                             .set(
                                     new ContentProviderStub()
+                                            .setAuthority((String) auth)
                                             .wrapper(
                                                     BRContentProviderNative.get().asInterface(providerBinder),
-                                                    providerInfo.packageName));
+                                                    providerInfo.packageName, false));
                 }
 
                 return content;
@@ -284,6 +417,40 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         protected int getUserIndex() {
             return getAuthIndex() + 1;
+        }
+    }
+
+    // mvp33: ActivityManager.getUidImportance(uid) unboxes this int.
+    // Passthrough for a guest/virtual uid throws SecurityException in
+    // the real AMS (or returns a state for the wrong identity) and the
+    // invoke() catch used to hand back null -> NPE killed the GMS
+    // location service thread (mvp32 log 15:40:37.805). Answer for
+    // self/virtual uids from virtual semantics; real uids pass through
+    // with the calling package sanitized; never return null.
+    @ProxyMethod("getUidProcessState")
+    public static class GetUidProcessState extends MethodHook {
+        // ActivityManager.PROCESS_STATE_TOP / PROCESS_STATE_NONEXISTENT
+        private static final int PROCESS_STATE_TOP = 2;
+        private static final int PROCESS_STATE_NONEXISTENT = 19;
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            int uid = args != null && args.length > 0 && args[0] instanceof Integer
+                    ? (Integer) args[0] : -1;
+            if (uid == BActivityThread.getBUid()
+                    || uid == BActivityThread.getCallingBUid()
+                    || uid == BlackBoxCore.getHostUid()
+                    || uid == android.os.Process.myUid()) {
+                return PROCESS_STATE_TOP;
+            }
+            try {
+                MethodParameterUtils.replaceAllAppPkg(args);
+                Object result = method.invoke(who, args);
+                return result != null ? result : PROCESS_STATE_NONEXISTENT;
+            } catch (Throwable t) {
+                Slog.w(TAG, "getUidProcessState uid=" + uid + " real call failed: " + t);
+                return PROCESS_STATE_NONEXISTENT;
+            }
         }
     }
 
@@ -329,9 +496,35 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
+            ResolveInfo resolveInfo = resolveServiceWithDisabledFallback(
+                    intent, resolvedType, BActivityThread.getUserId());
             if (resolveInfo == null) {
+                String compPkg = intent != null && intent.getComponent() != null
+                        ? intent.getComponent().getPackageName() : null;
+                if (isGuestInstalled(compPkg)) {
+                    // mvp34: never hand a guest-owned package's service
+                    // to the real AMS -- that starts the HOST copy
+                    // (host GMS checkin operation) and the container
+                    // caller waits for a result that can never arrive.
+                    Log.w("CheckinDiag", "startService unresolved guest component, "
+                            + "NOT passing to host AMS: " + describeIntent(intent)
+                            + " caller=" + BActivityThread.getAppPackageName());
+                    return null;
+                }
+                if (isDiagIntent(intent)) {
+                    Log.i("CheckinDiag", "startService unresolved, host passthrough: "
+                            + describeIntent(intent)
+                            + " caller=" + BActivityThread.getAppPackageName());
+                }
                 return method.invoke(who, args);
+            }
+            if (isDiagIntent(intent)) {
+                Log.i("CheckinDiag", "startService virtual: " + describeIntent(intent)
+                        + " -> " + resolveInfo.serviceInfo.packageName
+                        + "/" + resolveInfo.serviceInfo.name
+                        + " process=" + resolveInfo.serviceInfo.processName
+                        + " caller=" + BActivityThread.getAppPackageName()
+                        + " extrasKeys=" + IntentSanitizer.describeExtrasKeys(intent));
             }
 
             int requireForegroundIndex = getRequireForeground();
@@ -389,6 +582,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             try {
                 ComponentName componentName = (ComponentName) args[0];
                 IBinder token = (IBinder) args[1];
+                // mvp35: stopSelf(startId) carries the startId in args[2];
+                // dropping it made every stop unconditional (see
+                // ActiveServices.stopServiceToken). -1 = stopSelf().
+                int startId = args.length > 2 && args[2] instanceof Integer
+                        ? (Integer) args[2] : -1;
+                Log.i("CheckinDiag", "stopServiceToken " + componentName
+                        + " startId=" + startId
+                        + " caller=" + BActivityThread.getAppPackageName());
                 
                                         
                         if (componentName != null) {
@@ -403,7 +604,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             }
                         }
                 
-                BlackBoxCore.getBActivityManager().stopServiceToken(componentName, token, BActivityThread.getUserId());
+                BlackBoxCore.getBActivityManager().stopServiceToken(componentName, token, startId, BActivityThread.getUserId());
                 return true;
             } catch (SecurityException e) {
                 Slog.w(TAG, "StopServiceToken: SecurityException caught, returning true", e);
@@ -461,7 +662,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
             int userId = intent.getIntExtra("_B_|_UserId", -1);
             userId = userId == -1 ? BActivityThread.getUserId() : userId;
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
+            ResolveInfo resolveInfo = resolveServiceWithDisabledFallback(intent, resolvedType, userId);
+            if (isDiagIntent(intent)) {
+                Log.i("CheckinDiag", "bindService " + describeIntent(intent)
+                        + " resolved=" + (resolveInfo != null
+                                ? resolveInfo.serviceInfo.packageName + "/" + resolveInfo.serviceInfo.name
+                                : "null")
+                        + " caller=" + BActivityThread.getAppPackageName());
+            }
             if (resolveInfo != null || AppSystemEnv.isOpenPackage(intent.getComponent())) {
                 Intent proxyIntent = BlackBoxCore.getBActivityManager().bindService(intent,
                         connection == null ? null : connection.asBinder(),
@@ -519,6 +727,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[2] = proxyIntent;
                     return method.invoke(who, args);
                 }
+            }
+            String compPkg = intent.getComponent() != null
+                    ? intent.getComponent().getPackageName() : null;
+            if (resolveInfo == null && isGuestInstalled(compPkg)) {
+                // mvp34: same rule as startService -- a guest-owned
+                // package's unresolved service must not bind to the
+                // host copy. bindService returns int; 0 = not bound.
+                Log.w("CheckinDiag", "bindService unresolved guest component, "
+                        + "NOT passing to host AMS: " + describeIntent(intent)
+                        + " caller=" + BActivityThread.getAppPackageName());
+                return 0;
             }
             return method.invoke(who, args);
         } catch (InvocationTargetException e) {
@@ -647,6 +866,102 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             for (int i = 0; i < intents.length; i++) {
                 Intent intent = intents[i];
                 switch (type) {
+                    case ActivityManagerCompat.INTENT_SENDER_BROADCAST:
+                        // mvp50: a broadcast PendingIntent with an
+                        // explicit guest component (e.g. Finsky's
+                        // PackageInstaller commit status receiver) is
+                        // undeliverable on the host: that package does
+                        // not exist there, so the status never arrived
+                        // and Play stayed on "installing" after the
+                        // app was already in the container. Shadow it
+                        // to ProxyBroadcastReceiver, which replays the
+                        // original intent (plus fill-in extras) to the
+                        // guest manifest receiver via the engine.
+                        // Action-only intents keep the real-AMS path so
+                        // dynamically registered receivers still work.
+                        // mvp51: Finsky's commit status PI is implicit
+                        // (no component; mvp50 log shows every PI it
+                        // created shadowed except the status one, and
+                        // the status was silently dropped by host AMS).
+                        // Shadow also package-scoped guest intents and
+                        // intents resolving to a guest manifest receiver.
+                        boolean shadowBroadcast = false;
+                        String shadowWhy = "";
+                        if (intent.getComponent() != null
+                                && BlackBoxCore.get().isInstalled(
+                                        intent.getComponent().getPackageName(),
+                                        BActivityThread.getUserId())) {
+                            shadowBroadcast = true;
+                            shadowWhy = "cmp=" + intent.getComponent().flattenToShortString();
+                        } else if (intent.getPackage() != null
+                                && BlackBoxCore.get().isInstalled(
+                                        intent.getPackage(),
+                                        BActivityThread.getUserId())) {
+                            shadowBroadcast = true;
+                            shadowWhy = "pkg=" + intent.getPackage()
+                                    + " action=" + intent.getAction();
+                        } else if (intent.getAction() != null) {
+                            try {
+                                java.util.List<ResolveInfo> hits = BPackageManager.get()
+                                        .queryBroadcastReceivers(intent,
+                                                PackageManager.GET_META_DATA, null,
+                                                BActivityThread.getUserId());
+                                if (hits != null && !hits.isEmpty()) {
+                                    shadowBroadcast = true;
+                                    shadowWhy = "action=" + intent.getAction()
+                                            + " hits=" + hits.size();
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (shadowBroadcast) {
+                            Intent bShadow = new Intent();
+                            bShadow.setComponent(new ComponentName(
+                                    BlackBoxCore.getHostPkg(),
+                                    ProxyBroadcastReceiver.class.getName()));
+                            // mvp53: PendingIntent identity is
+                            // Intent.filterEquals (action/data/type/
+                            // categories/component/package), extras do
+                            // not count. An empty shadow intent made
+                            // every shadowed broadcast PI in the guest
+                            // the SAME PendingIntent (per request
+                            // code): the first one created (Finsky's
+                            // NotificationReceiver at startup) won, and
+                            // the installer status PI silently aliased
+                            // to it, so EXTRA_STATUS was replayed to
+                            // the notification receiver and Play stayed
+                            // on "installing". Encode the target's
+                            // filterEquals fields into the shadow's
+                            // action+data so distinct targets get
+                            // distinct PIs and identical targets keep
+                            // sharing one, like the guest expects.
+                            StringBuilder idKey = new StringBuilder();
+                            idKey.append(intent.getAction()).append('|')
+                                    .append(intent.getDataString()).append('|')
+                                    .append(intent.getType()).append('|')
+                                    .append(intent.getPackage()).append('|')
+                                    .append(intent.getComponent() == null ? ""
+                                            : intent.getComponent().flattenToString())
+                                    .append('|')
+                                    .append(intent.getCategories());
+                            bShadow.setAction(
+                                    "top.niunaijun.blackbox.SHADOW_BROADCAST");
+                            bShadow.setData(Uri.parse(
+                                    "blackbox-shadow://broadcast/"
+                                            + Integer.toHexString(
+                                                    idKey.toString().hashCode())
+                                            + "/" + Uri.encode(idKey.toString())));
+                            ProxyBroadcastRecord.saveStub(bShadow, intent,
+                                    BActivityThread.getUserId());
+                            intents[i] = bShadow;
+                            Log.i("InstallDiag", "getIntentSender broadcast shadow "
+                                    + shadowWhy);
+                        } else {
+                            Log.i("InstallDiag", "getIntentSender broadcast unshadowed action="
+                                    + intent.getAction() + " pkg=" + intent.getPackage()
+                                    + " cmp=" + intent.getComponent());
+                        }
+                        break;
                     case ActivityManagerCompat.INTENT_SENDER_ACTIVITY:
                         Intent shadow = new Intent();
                         shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyPendingActivity(BActivityThread.getAppPid())));
@@ -712,17 +1027,49 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     @ProxyMethod("broadcastIntent")
     public static class BroadcastIntent extends MethodHook {
+        // mvp39: a guest broadcasting "as user" USER_ALL (-1) /
+        // USER_CURRENT (-2) / any virtual user id must land on the
+        // host user, the only real user the container has. The old
+        // code only rewrote virtual user 0 when the host user was
+        // non-zero, so sendBroadcastAsUser(USER_ALL) passed -1
+        // through to the real AMS, which denied it for lack of
+        // INTERACT_ACROSS_USERS and the uncaught SecurityException
+        // killed the guest process. After a data clear GMS does this
+        // from its network-monitor / trusted-time paths on every
+        // start, so the GMS main process died over and over and
+        // checkin (queued in that process) never completed:
+        // PreAddAccount timed out / failed with checkinResult=false
+        // three times in the 2026-12-23 22:46 log. In the virtual
+        // profile "all users" is the one virtual user, whose dynamic
+        // receivers are registered with the real AMS under the host
+        // user, so rewriting to the host user delivers the broadcast
+        // exactly where guest receivers are listening.
+        private static final java.util.Set<String> BROADCAST_DIAG_LOGGED =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        static int rewriteUserId(Object[] args, int userIdIndex, String what) {
+            if (args == null || userIdIndex < 0 || userIdIndex >= args.length
+                    || !(args[userIdIndex] instanceof Integer)) {
+                return -1;
+            }
+            int hostUserId = BlackBoxCore.getHostUserId();
+            int userId = (int) args[userIdIndex];
+            if (userId != hostUserId) {
+                args[userIdIndex] = hostUserId;
+                String key = what + ':' + userId + "->" + hostUserId;
+                if (BROADCAST_DIAG_LOGGED.add(key)) {
+                    Slog.i("BroadcastDiag", what + " userId " + userId
+                            + " -> host user " + hostUserId
+                            + " (virtual profile has one user)");
+                }
+            }
+            return userId;
+        }
+
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int hostUserId = BlackBoxCore.getHostUserId();
-            if (hostUserId != 0 && args != null && args.length > 0) {
-                int lastIndex = args.length - 1;
-                if (args[lastIndex] instanceof Integer) {
-                    int userId = (int) args[lastIndex];
-                    if (userId == 0) {
-                        args[lastIndex] = hostUserId;
-                    }
-                }
+            if (args != null && args.length > 0) {
+                rewriteUserId(args, args.length - 1, "broadcastIntent");
             }
 
             int intentIndex = getIntentIndex(args);
@@ -741,7 +1088,25 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[i] = null;
                 }
             }
-            return method.invoke(who, args);
+            try {
+                return method.invoke(who, args);
+            } catch (InvocationTargetException e) {
+                // A host-AMS refusal (protected broadcast, cross-user,
+                // permission) must degrade to "not delivered", never
+                // kill the guest: callers of sendBroadcastAsUser do
+                // not expect SecurityException (mvp39, GMS lowpool
+                // deaths). BROADCAST_SUCCESS == 0.
+                if (e.getCause() instanceof SecurityException) {
+                    String action = intent != null ? intent.getAction() : null;
+                    if (BROADCAST_DIAG_LOGGED.add("denied:" + action)) {
+                        Slog.w("BroadcastDiag", "broadcast denied by host AMS, "
+                                + "degraded to not-delivered action=" + action
+                                + " cause=" + e.getCause().getMessage());
+                    }
+                    return 0;
+                }
+                throw e;
+            }
         }
 
         int getIntentIndex(Object[] args) {
@@ -760,6 +1125,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            for (Object a : args) {
+                if (a instanceof IIntentReceiver) {
+                    InnerReceiverDelegate.untrackDynamic((IIntentReceiver) a);
+                }
+            }
             return method.invoke(who, args);
         }
     }
@@ -801,7 +1171,24 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            // mvp43: this used to swallow every send (return 0), so
+            // status IntentSenders (e.g. PackageInstaller commit
+            // results) never reached the guest receiver. Forward to
+            // the real AMS: the PendingIntent was created through
+            // the getIntentSender hook (host package), so delivery
+            // lands on the guest's dynamically registered receiver.
+            // requiredPermission (index 6) may name a guest
+            // permission the real AMS would deny on; clear it.
+            if (args != null && args.length > 6 && args[6] instanceof String) {
+                args[6] = null;
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                Slog.w(TAG, "sendIntentSender degraded: " + cause);
+                return 0;
+            }
         }
     }
 
@@ -812,14 +1199,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceFirstAppPkg(args);
 
-            int hostUserId = BlackBoxCore.getHostUserId();
-            int userIdIndex = getUserIdIndex();
-            if (hostUserId != 0 && userIdIndex >= 0 && userIdIndex < args.length && args[userIdIndex] instanceof Integer) {
-                int userId = (int) args[userIdIndex];
-                if (userId == 0 || userId == -1) {
-                    args[userIdIndex] = hostUserId;
-                }
-            }
+            // mvp39: same one-virtual-user rewrite as broadcastIntent;
+            // registerReceiverAsUser(USER_ALL) would be denied by the
+            // real AMS the same way.
+            BroadcastIntent.rewriteUserId(args, getUserIdIndex(), "registerReceiverWithFeature");
 
             int receiverIndex = getReceiverIndex();
             if (args[receiverIndex] != null) {
@@ -832,6 +1215,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 }
 
                 args[receiverIndex] = proxy;
+                for (Object a : args) {
+                    if (a instanceof IntentFilter) {
+                        InnerReceiverDelegate.trackDynamic(intentReceiver,
+                                (IntentFilter) a);
+                    }
+                }
             }
             
             if (args[getPermissionIndex()] != null) {
@@ -891,6 +1280,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 }
 
                 args[receiverIndex] = proxy;
+                for (Object a : args) {
+                    if (a instanceof IntentFilter) {
+                        InnerReceiverDelegate.trackDynamic(intentReceiver,
+                                (IntentFilter) a);
+                    }
+                }
             }
             int permissionIndex = 4;
             
@@ -898,14 +1293,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 args[permissionIndex] = null;
             }
 
-            int hostUserId = BlackBoxCore.getHostUserId();
-            int userIdIndex = permissionIndex + 1;
-            if (hostUserId != 0 && userIdIndex < args.length && args[userIdIndex] instanceof Integer) {
-                int userId = (int) args[userIdIndex];
-                if (userId == 0 || userId == -1) {
-                    args[userIdIndex] = hostUserId;
-                }
-            }
+            BroadcastIntent.rewriteUserId(args, permissionIndex + 1, "registerReceiver");
             Object result = method.invoke(who, args);
             if (result instanceof Intent) {
                 VirtualParamsManager.applyBatterySpoof((Intent) result);
@@ -984,6 +1372,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)
                         || "android.permission.ACCESS_BACKGROUND_LOCATION".equals(permission))
                         && BLocationManager.isFakeLocationEnable()) {
+                    return PackageManager.PERMISSION_GRANTED;
+                }
+            } catch (Throwable ignored) {
+            }
+            // Install-time (normal) permissions declared by this guest
+            // are granted as at real install (INTERNET included;
+            // WebView ERR_CACHE_MISS otherwise, mvp32). The uid arg was
+            // already rewritten to the host uid above, so this only adds
+            // normal permissions the host itself does not declare.
+            try {
+                if (GuestPermissionUtils.isVirtualGranted(
+                        BActivityThread.getAppPackageName(), permission)) {
                     return PackageManager.PERMISSION_GRANTED;
                 }
             } catch (Throwable ignored) {

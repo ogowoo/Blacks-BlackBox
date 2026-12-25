@@ -3,6 +3,8 @@ package top.niunaijun.blackbox.fake.service.context;
 import android.content.Context;
 import android.os.Bundle;
 
+import java.util.ArrayList;
+
 import java.lang.reflect.Method;
 
 import black.android.content.BRIRestrictionsManagerStub;
@@ -49,6 +51,34 @@ public class RestrictionsManagerStub extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return new Bundle();
+        }
+    }
+
+    // GMS account authenticator queries per-admin restrictions during
+    // addAccount; passing through to the real service throws
+    // "Only system may: get application restrictions for other user/app
+    // com.google.android.gms" and login never starts. Guest sees none.
+    @ProxyMethod("getApplicationRestrictionsPerAdminForUser")
+    public static class GetApplicationRestrictionsPerAdminForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<Bundle>();
+        }
+    }
+
+    @ProxyMethod("getApplicationRestrictionsPerAdmin")
+    public static class GetApplicationRestrictionsPerAdmin extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<Bundle>();
+        }
+    }
+
+    @ProxyMethod("hasRestrictions")
+    public static class HasRestrictions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
         }
     }
 }

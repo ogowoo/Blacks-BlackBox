@@ -24,13 +24,13 @@ import top.niunaijun.blackbox.fake.service.ICredentialManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISensitiveContentProtectionManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISettingsSystemProxy;
 import top.niunaijun.blackbox.fake.service.IConnectivityManagerProxy;
+import top.niunaijun.blackbox.fake.service.IClipboardProxy;
 import top.niunaijun.blackbox.fake.service.ISystemSensorManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISensorServerProxy;
 import top.niunaijun.blackbox.fake.service.IContentProviderProxy;
 import top.niunaijun.blackbox.fake.service.IXiaomiAttributionSourceProxy;
 import top.niunaijun.blackbox.fake.service.IXiaomiSettingsProxy;
 import top.niunaijun.blackbox.fake.service.IXiaomiMiuiServicesProxy;
-import top.niunaijun.blackbox.fake.service.IDnsResolverProxy;
 import top.niunaijun.blackbox.fake.service.IContextHubServiceProxy;
 import top.niunaijun.blackbox.fake.service.IDeviceIdentifiersPolicyProxy;
 import top.niunaijun.blackbox.fake.service.IDevicePolicyManagerProxy;
@@ -61,7 +61,6 @@ import top.niunaijun.blackbox.fake.service.FileSystemProxy;
 import top.niunaijun.blackbox.fake.service.GmsProxy;
 import top.niunaijun.blackbox.fake.service.LevelDbProxy;
 import top.niunaijun.blackbox.fake.service.DeviceIdProxy;
-import top.niunaijun.blackbox.fake.service.GoogleAccountManagerProxy;
 import top.niunaijun.blackbox.fake.service.AuthenticationProxy;
 import top.niunaijun.blackbox.fake.service.AndroidIdProxy;
 import top.niunaijun.blackbox.fake.service.AudioPermissionProxy;
@@ -82,6 +81,10 @@ import top.niunaijun.blackbox.fake.service.IStorageManagerProxy;
 import top.niunaijun.blackbox.fake.service.IStorageStatsManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISystemUpdateProxy;
 import top.niunaijun.blackbox.fake.service.ISubServiceProxy;
+import top.niunaijun.blackbox.fake.service.IBackupManagerProxy;
+import top.niunaijun.blackbox.fake.service.ICrossProfileAppsProxy;
+import top.niunaijun.blackbox.fake.service.ISupervisionManagerProxy;
+import top.niunaijun.blackbox.fake.service.IUsageStatsManagerProxy;
 import top.niunaijun.blackbox.fake.service.ITelephonyManagerProxy;
 import top.niunaijun.blackbox.fake.service.ITelephonyRegistryProxy;
 import top.niunaijun.blackbox.fake.service.IUiModeManagerProxy;
@@ -152,7 +155,10 @@ public class HookManager {
             addInjector(new GmsProxy());
             addInjector(new LevelDbProxy());
             addInjector(new DeviceIdProxy());
-            addInjector(new GoogleAccountManagerProxy());
+            // GoogleAccountManagerProxy not registered (mvp38): its
+            // inject() is empty so it never hooked anything, and its
+            // hooks fabricate mock Google accounts -- accounts must
+            // only ever come from the container account store.
             addInjector(new AuthenticationProxy());
             addInjector(new AndroidIdProxy());
             addInjector(new AudioPermissionProxy());
@@ -166,7 +172,11 @@ public class HookManager {
             addInjector(new IDevicePolicyManagerProxy());
             addInjector(new IAccountManagerProxy());
             addInjector(new IConnectivityManagerProxy());
-            addInjector(new IDnsResolverProxy());
+            // IDnsResolverProxy not registered: its getWho() returns null so
+            // injectHook() always returned early -- dead code that never
+            // replaced the dnsresolver service (mvp30). Real dnsresolver
+            // passthrough is correct: Binder uid is the host uid, so
+            // checkPackage is naturally consistent.
                     addInjector(new IAttributionSourceProxy());
         addInjector(new IContentProviderProxy());
         addInjector(new ISettingsSystemProxy());
@@ -183,6 +193,10 @@ public class HookManager {
         addInjector(new IXiaomiMiuiServicesProxy());
             addInjector(new IPhoneSubInfoServiceProxy());
             addInjector(new ISubServiceProxy());
+            addInjector(new ISupervisionManagerProxy());
+            addInjector(new ICrossProfileAppsProxy());
+            addInjector(new IBackupManagerProxy());
+            addInjector(new IUsageStatsManagerProxy());
             addInjector(new IPhoneSubInfoProxy());
             addInjector(new IMediaRouterServiceProxy());
             addInjector(new IPowerManagerProxy());
@@ -193,6 +207,7 @@ public class HookManager {
             addInjector(AppInstrumentation.get());
             
             addInjector(new IWifiManagerProxy());
+            addInjector(new IClipboardProxy());
             addInjector(new IWifiScannerProxy());
             addInjector(new ApkAssetsProxy());
             addInjector(new ResourcesManagerProxy());

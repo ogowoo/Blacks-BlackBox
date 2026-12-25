@@ -1306,8 +1306,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 Uri uri = Uri.parse(file);
                 String displayName = resolveDisplayName(uri);
-                boolean isApks = displayName != null && displayName.toLowerCase().endsWith(".apks");
-                String suffix = isApks ? ".apks" : ".apk";
+                String lowerName = displayName == null ? ""
+                        : displayName.toLowerCase(java.util.Locale.ROOT);
+                String suffix = lowerName.endsWith(".apks") ? ".apks"
+                        : lowerName.endsWith(".xapk") ? ".xapk"
+                        : lowerName.endsWith(".apkm") ? ".apkm" : ".apk";
                 stagedFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID().toString() + suffix);
                 InputStream inputStream = BlackBoxCore.getContext().getContentResolver().openInputStream(uri);
                 if (inputStream == null) {
@@ -1399,7 +1402,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             ApplicationInfo hostApplicationInfo = null;
             String[] splitApkPaths = null;
-            if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
+            if (option.isFlag(InstallOption.FLAG_SYSTEM)
+                    || option.isFlag(InstallOption.FLAG_CLONE_HOST_SPLITS)) {
                 try {
                     hostApplicationInfo = BlackBoxCore.getPackageManager()
                             .getApplicationInfo(packageName, 0);
@@ -1442,6 +1446,15 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
                 aPackage.applicationInfo = hostApplicationInfo;
+            } else if (option.isFlag(InstallOption.FLAG_CLONE_HOST_SPLITS)
+                    && aPackage.applicationInfo != null
+                    && splitApkPaths != null && splitApkPaths.length > 0) {
+                // CopyExecutor (FLAG_STORAGE) copies base + these splits
+                // into the container and rewrites the paths to the copies.
+                aPackage.applicationInfo.splitSourceDirs = splitApkPaths.clone();
+                aPackage.applicationInfo.splitPublicSourceDirs = splitApkPaths.clone();
+                Slog.i(TAG, "clone-copy: package=" + aPackage.packageName
+                        + " splits=" + splitApkPaths.length);
             }
             synchronized (mPackages) {
                 previousSettings = mPackages.get(aPackage.packageName);

@@ -34,8 +34,67 @@ public final class IntentSanitizer {
         }
     }
 
+    // mvp35 CheckinDiag helpers. describeExtrasState never unparcels:
+    // it only reports presence + parcelled-ness, safe on the delivery
+    // side where extras belong to the guest's classloader.
+    // describeExtrasKeys is for the caller side, where extras are live
+    // objects the caller just built; comparing the two shows whether a
+    // callback extra (ResultReceiver/Messenger) survived transit.
+    public static boolean isExtrasParcelled(Intent intent) {
+        return intent != null && intent.getExtras() != null && isParcelled(intent.getExtras());
+    }
+
+    public static String describeExtrasState(Intent intent) {
+        if (intent == null || intent.getExtras() == null) {
+            return "none";
+        }
+        return isParcelled(intent.getExtras()) ? "parcelled" : "live";
+    }
+
+    public static String describeExtrasKeys(Intent intent) {
+        if (intent == null || intent.getExtras() == null) {
+            return "none";
+        }
+        Bundle bundle = intent.getExtras();
+        if (isParcelled(bundle)) {
+            return "parcelled";
+        }
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (String key : bundle.keySet()) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(key).append(':');
+                try {
+                    Object value = bundle.get(key);
+                    sb.append(value == null ? "null" : value.getClass().getSimpleName());
+                } catch (Throwable e) {
+                    sb.append('?').append(e.getClass().getSimpleName());
+                }
+            }
+            return sb.length() == 0 ? "empty" : sb.toString();
+        } catch (Throwable e) {
+            return "unreadable:" + e.getClass().getSimpleName();
+        }
+    }
+
+    private static boolean isParcelled(Bundle bundle) {
+        try {
+            Object result = Bundle.class.getMethod("isParcelled").invoke(bundle);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void sanitizeBundle(Bundle bundle) {
-        if (bundle == null) {
+        if (bundle == null || isParcelled(bundle)) {
+            // Parcelled extras arrived over Binder and have not been
+            // unmarshalled yet. Forcing bundle.get() here unmarshals with
+            // the engine classloader, which cannot load guest Parcelables
+            // (e.g. GMS AddAccountController) and the extra was dropped,
+            // breaking the login flow. Leave the lazy parcel bytes intact;
+            // the guest process unmarshals with its own classloader, the
+            // same way real AMS forwards extras untouched.
             return;
         }
         for (String key : new ArrayList<>(bundle.keySet())) {
@@ -43,8 +102,9 @@ public final class IntentSanitizer {
             try {
                 value = bundle.get(key);
             } catch (Throwable e) {
-                Slog.w(TAG, "Removing unreadable extra before IPC: " + key + ", error=" + e.getClass().getSimpleName());
-                bundle.remove(key);
+                // Keep unreadable extras: the receiving guest may still be
+                // able to unmarshal them with its own classloader.
+                Slog.w(TAG, "Keeping unreadable extra before IPC: " + key + ", error=" + e.getClass().getSimpleName());
                 continue;
             }
 
@@ -111,8 +171,9 @@ public final class IntentSanitizer {
             try {
                 value = bundle.get(key);
             } catch (Throwable e) {
-                Slog.w(TAG, "Removing unreadable extra after IPC: " + key + ", error=" + e.getClass().getSimpleName());
-                bundle.remove(key);
+                // Keep it: the guest app may unmarshal with a chimera /
+                // dynamite classloader that we do not have here.
+                Slog.w(TAG, "Keeping unreadable extra after IPC: " + key + ", error=" + e.getClass().getSimpleName());
                 continue;
             }
 

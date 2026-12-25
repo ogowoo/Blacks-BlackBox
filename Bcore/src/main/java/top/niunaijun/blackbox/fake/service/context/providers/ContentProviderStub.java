@@ -19,12 +19,54 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     public static final String TAG = "ContentProviderStub";
     private IInterface mBase;
     private String mAppPkg;
+    // true: provider lives in the real system / another host app (settings,
+    // GMS/GSF/vending authorities are passed through to host providers).
+    // Identity presented to it must be the consistent (hostUid, hostPkg)
+    // pair. false: virtual provider inside the container, guest identity.
+    private boolean mExternal = true;
+    private String mAuthority;
+
+    public ContentProviderStub setAuthority(String authority) {
+        mAuthority = authority;
+        return this;
+    }
 
     public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
+        return wrapper(contentProviderProxy, appPkg, true);
+    }
+
+    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg,
+                              boolean external) {
         mBase = contentProviderProxy;
         mAppPkg = appPkg;
+        mExternal = external;
         injectHook();
         return (IInterface) getProxyInvocation();
+    }
+
+    private int identityUid() {
+        if (mExternal) {
+            return BlackBoxCore.getHostUid();
+        }
+        // Virtual provider process sees Binder.getCallingUid() spoofed
+        // to the caller's virtual uid; the AttributionSource uid must
+        // match it or enforceCallingUid throws "Calling uid: <virtual>
+        // doesn't match source uid: <host>" (mvp23 DatabaseUtils).
+        try {
+            android.content.pm.ApplicationInfo info = BlackBoxCore.getBPackageManager()
+                    .getApplicationInfo(top.niunaijun.blackbox.app.BActivityThread.getAppPackageName(), 0, top.niunaijun.blackbox.app.BActivityThread.getUserId());
+            if (info != null) return info.uid;
+        } catch (Throwable ignored) {
+        }
+        return BlackBoxCore.getHostUid();
+    }
+
+    private String identityPkg() {
+        if (mExternal) {
+            return BlackBoxCore.getHostPkg();
+        }
+        String caller = top.niunaijun.blackbox.app.BActivityThread.getAppPackageName();
+        return caller != null ? caller : (mAppPkg != null ? mAppPkg : BlackBoxCore.getHostPkg());
     }
 
     @Override
@@ -53,40 +95,38 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         
         
         
-        if ("call".equals(methodName)) {
-            if (args != null) {
-                Class<?> attributionSourceClass = BRAttributionSource.getRealClass();
-                for (Object arg : args) {
-                    if (arg != null
-                            && attributionSourceClass != null
-                            && arg.getClass().getName().equals(attributionSourceClass.getName())) {
-                        ContextCompat.fixAttributionSourceState(
-                                arg,
-                                mAppPkg != null ? mAppPkg : BlackBoxCore.getHostPkg(),
-                                BlackBoxCore.getHostUid());
-                    }
+        // Present one consistent identity: external providers get
+        // (hostUid, hostPkg), virtual providers get guest pkg. Never pair
+        // hostUid with the guest package (system: "Package X does not
+        // belong to <hostUid>").
+        if (args != null) {
+            Class<?> attributionSourceClass = BRAttributionSource.getRealClass();
+            for (Object arg : args) {
+                if (arg != null
+                        && attributionSourceClass != null
+                        && arg.getClass().getName().equals(attributionSourceClass.getName())) {
+                    ContextCompat.fixAttributionSourceState(
+                            arg, identityPkg(), identityUid());
                 }
             }
-            AttributionSourceUtils.fixAttributionSourceInArgs(args);
-            replaceCallingPackageStringsForCall(args);
-            maybeLogSamsungAccountCall("before", args, null);
-        } else {
-            
-            if (args != null && args.length > 0) {
-                for (int i = 0; i < args.length; i++) {
-                    Object arg = args[i];
-                    if (arg instanceof String) {
-                        String strArg = (String) arg;
-                        
-                        if (!isSystemProviderAuthority(strArg)) {
-                            
-                            args[i] = mAppPkg;
-                        }
-                    }
-                }
-                
+            if (mExternal) {
                 AttributionSourceUtils.fixAttributionSourceInArgs(args);
             }
+            // Legacy callingPackage String args only: rewrite exact package
+            // identity strings, never selection/sortOrder/method strings.
+            String hostPkg = BlackBoxCore.getHostPkg();
+            for (int i = 0; i < args.length; i++) {
+                Object arg = args[i];
+                if (arg instanceof String) {
+                    String strArg = (String) arg;
+                    if (strArg.equals(hostPkg) || strArg.equals(mAppPkg)) {
+                        args[i] = identityPkg();
+                    }
+                }
+            }
+        }
+        if ("call".equals(methodName)) {
+            maybeLogSamsungAccountCall("before", args, null);
         }
         
         
@@ -114,6 +154,11 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 Throwable cause = e.getCause();
                 if (isUidMismatchError(cause)) {
                     Slog.w(TAG, "UID mismatch in ContentProvider call, returning safe default: " + cause.getMessage());
+                    android.util.Log.w("CheckinDiag", "provider " + methodName
+                            + " authority=" + mAuthority + " pkg=" + mAppPkg
+                            + " external=" + mExternal
+                            + " identity=" + identityPkg() + "/" + identityUid()
+                            + " uid-mismatch: " + cause.getMessage());
                     return getSafeDefaultValue(methodName, method.getReturnType());
                 } else if (cause instanceof RuntimeException) {
                     String message = cause.getMessage();
@@ -156,7 +201,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     private Object getSafeDefaultValue(String methodName) {
         switch (methodName) {
             case "query":
-                return null; 
+                // Empty cursor instead of null: callers (e.g. Finsky config
+                // load) treat it as "no rows" rather than crashing on NPE.
+                return new android.database.MatrixCursor(new String[0]);
             case "insert":
                 return null; 
             case "update":
@@ -198,7 +245,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         if (message == null) return false;
         
         
-        return message.contains("Calling uid") && 
+        return message.contains("does not belong to") ||
+               message.contains("Calling uid") && 
                message.contains("doesn't match source uid") ||
                message.contains("uid") && 
                message.contains("permission") ||

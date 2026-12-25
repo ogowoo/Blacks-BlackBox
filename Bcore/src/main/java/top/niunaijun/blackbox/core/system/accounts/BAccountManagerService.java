@@ -109,6 +109,17 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         mPms.addPackageMonitor(this);
     }
 
+    // mvp42: the mvp41 credential-less shell purge is removed.
+    // Evidence (2026-12-24 logcat, successful sign-in): GMS itself
+    // clears the account password right after storing the long-live
+    // credential in its private data store ("LST set in
+    // GoogleAccountDataStore. Clearing password."), so
+    // password-empty + no cached token + userData is the NORMAL
+    // finalized state of a customTokens account, not a shell. The
+    // purge would delete every freshly signed-in account on the
+    // next engine start. It served its one-time cleanup of the
+    // stale mvp37-era account; keeping it is a regression.
+
     @Override
     public void onPackageUninstalled(String packageName, boolean isRemove, int userId) {
         loadAuthenticatorCache(null);
@@ -195,7 +206,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
         if (account == null) throw new IllegalArgumentException("account is null");
         BUserAccounts accounts = getUserAccounts(userId);
-        return readPasswordInternal(accounts, account);
+        String password = readPasswordInternal(accounts, account);
+        // mvp40: presence only, never the value or account name. A
+        // credential-less shell shows up here as hasPassword=false
+        // right before the authenticator's BAD_AUTHENTICATION.
+        Slog.i("AcctDiag", "getPassword type=" + account.type
+                + " userId=" + userId + " hasPassword=" + (password != null));
+        return password;
     }
 
     @Override
@@ -208,7 +225,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(key, "key cannot be null");
         BUserAccounts accounts = getUserAccounts(userId);
-        return readUserDataInternal(accounts, account, key);
+        String value = readUserDataInternal(accounts, account, key);
+        Slog.i("AcctDiag", "getUserData type=" + account.type
+                + " userId=" + userId + " key=" + key
+                + " hasValue=" + (value != null));
+        return value;
     }
 
     @Override
@@ -229,8 +250,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                Integer visibility = account.visibility.get(packageName);
-                if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
+                int visibility = resolveAccountVisibility(account.account, packageName, userAccounts);
+                if (visibility == AccountManager.VISIBILITY_VISIBLE
+                        || visibility == AccountManager.VISIBILITY_USER_MANAGED_VISIBLE) {
                     accounts.add(account.account);
                 }
             }
@@ -246,8 +268,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
                 if (account.account.type.equals(type)) {
-                    Integer visibility = account.visibility.get(packageName);
-                    if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
+                    int visibility = resolveAccountVisibility(account.account, packageName, userAccounts);
+                    if (visibility == AccountManager.VISIBILITY_VISIBLE
+                            || visibility == AccountManager.VISIBILITY_USER_MANAGED_VISIBLE) {
                         accounts.add(account.account);
                     }
                 }
@@ -262,11 +285,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(accountType)) {
+                if (accountType == null || account.account.type.equals(accountType)) {
                     accounts.add(account.account);
                 }
             }
         }
+        Slog.i("AcctDiag", "getAccountsAsUser type=" + accountType
+                + " userId=" + userId + " count=" + accounts.size());
         return accounts.toArray(new Account[]{});
     }
 
@@ -342,6 +367,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (features == null || features.length == 0) {
             Account[] accounts = getAccountsFromCache(userAccounts, type,
                     opPackageName, false);
+            Slog.i("AcctDiag", "getAccountsByFeatures type=" + type
+                    + " caller=" + opPackageName + " count=" + accounts.length);
             Bundle result = new Bundle();
             result.putParcelableArray(AccountManager.KEY_ACCOUNTS, accounts);
             onResult(response, result);
@@ -482,7 +509,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return null;
         synchronized (accounts.lock) {
-            return accounts.getAuthToken(account).get(authTokenType);
+            String token = accounts.getAuthToken(account).get(authTokenType);
+            Slog.i("AcctDiag", "peekAuthToken type=" + account.type
+                    + " userId=" + userId + " tokenType=" + authTokenType
+                    + " hasToken=" + (token != null));
+            return token;
         }
     }
 
@@ -496,6 +527,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             return;
         synchronized (accounts.lock) {
             BAccount bAccount = accounts.getAccount(account);
+            Slog.i("AcctDiag", "setAuthToken type=" + account.type
+                    + " userId=" + userId + " tokenType=" + authTokenType
+                    + " hasToken=" + (authToken != null)
+                    + " accountFound=" + (bAccount != null));
             if (bAccount == null) {
                 return;
             }
@@ -525,6 +560,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             return;
         synchronized (accounts.lock) {
             BAccount bAccount = accounts.getAccount(account);
+            Slog.i("AcctDiag", "setPassword type=" + account.type
+                    + " userId=" + userId + " hasPassword=" + (password != null)
+                    + " accountFound=" + (bAccount != null));
             if (bAccount == null) {
                 return;
             }
@@ -573,6 +611,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             return;
         synchronized (accounts.lock) {
             BAccount bAccount = accounts.getAccount(account);
+            Slog.i("AcctDiag", "setUserData type=" + account.type
+                    + " userId=" + userId + " key=" + key
+                    + " hasValue=" + (value != null)
+                    + " accountFound=" + (bAccount != null));
             if (bAccount == null) {
                 return;
             }
@@ -597,6 +639,59 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     @Override
     public void updateAppPermission(Account account, String authTokenType, int uid, boolean value) throws RemoteException {
         
+    }
+
+    // AOSP AccountManagerService stamps KEY_CALLER_UID/PID from Binder
+    // before handing options to the authenticator. Inside the container
+    // Binder uid is the host uid for every guest, so stamp the caller's
+    // VIRTUAL uid instead: GMS's 0p check resolves caller uid -> package
+    // and compares with the caller package/signature; host uid never
+    // matches a guest package (mvp23, "Only 0p apps").
+    private void stampCallerIdentity(Bundle options, int userId) {
+        if (options == null) return;
+        String callerPkg = options.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME);
+        if (callerPkg == null) {
+            try {
+                top.niunaijun.blackbox.core.system.ProcessRecord rec =
+                        top.niunaijun.blackbox.core.system.BProcessManagerService.get()
+                                .findProcessByPid(Binder.getCallingPid());
+                if (rec != null) {
+                    callerPkg = rec.info != null ? rec.info.packageName : null;
+                    options.putString(AccountManager.KEY_ANDROID_PACKAGE_NAME, callerPkg);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        int callerUid = Binder.getCallingUid();
+        if (callerPkg != null) {
+            try {
+                android.content.pm.ApplicationInfo info = BlackBoxCore.getBPackageManager()
+                        .getApplicationInfo(callerPkg, 0, userId);
+                if (info != null) callerUid = info.uid;
+            } catch (Throwable ignored) {
+            }
+        }
+        options.putInt(AccountManager.KEY_CALLER_UID, callerUid);
+        options.putInt(AccountManager.KEY_CALLER_PID, Binder.getCallingPid());
+        android.util.Log.i("LoginDiag", "stamp callerPkg=" + callerPkg
+                + " callerUid=" + callerUid + " callingPid=" + Binder.getCallingPid()
+                + " binderUid=" + Binder.getCallingUid() + " userId=" + userId);
+    }
+
+    // mvp25: prove the stamped options reach the authenticator call
+    // intact (keys + caller identity values), right before bind/run.
+    private static void logAuthenticatorOptions(String op, Bundle options) {
+        try {
+            android.util.Log.i("LoginDiag", "authenticatorCall op=" + op
+                    + " optionsKeys=" + (options != null ? options.keySet() : null)
+                    + " callerUid=" + (options != null
+                            ? options.getInt(AccountManager.KEY_CALLER_UID, -1) : -1)
+                    + " callerPid=" + (options != null
+                            ? options.getInt(AccountManager.KEY_CALLER_PID, -1) : -1)
+                    + " androidPackageName=" + (options != null
+                            ? options.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME) : null));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -627,8 +722,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         final String callerPkg = loginOptions.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME);
 
         
-        loginOptions.putInt(AccountManager.KEY_CALLER_UID, Binder.getCallingUid());
-        loginOptions.putInt(AccountManager.KEY_CALLER_PID, Binder.getCallingPid());
+        stampCallerIdentity(loginOptions, userId);
 
         if (notifyOnAuthFailure) {
             loginOptions.putBoolean(AccountManagerCompat.KEY_NOTIFY_ON_FAILURE, true);
@@ -668,6 +762,19 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
         }
 
+        synchronized (accounts.lock) {
+            BAccount stored = accounts.getAccount(account);
+            Slog.i("AcctDiag", "getAuthToken type=" + account.type
+                    + " userId=" + userId + " tokenType=" + authTokenType
+                    + " notifyOnAuthFailure=" + notifyOnAuthFailure
+                    + " expectActivityLaunch=" + expectActivityLaunch
+                    + " accountFound=" + (stored != null)
+                    + " hasPassword=" + (stored != null && stored.password != null)
+                    + " tokenTypes=" + (stored == null ? "[]"
+                            : stored.authTokens.keySet())
+                    + " userDataKeys=" + (stored == null ? "[]"
+                            : stored.accountUserData.keySet()));
+        }
         new Session(
                 accounts,
                 response,
@@ -688,8 +795,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             @Override
             public void run() throws RemoteException {
-                
-                
+                logAuthenticatorOptions("getAuthToken", loginOptions);
                 mAuthenticator.getAuthToken(this, account, authTokenType, loginOptions);
             }
 
@@ -728,12 +834,23 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     }
 
                     Intent intent = result.getParcelable(AccountManager.KEY_INTENT);
-                    if (intent != null && notifyOnAuthFailure && !customTokens) {
-
-
-
-
-
+                    if (intent != null) {
+                        // mvp40: who is supposed to launch the reauth
+                        // intent? expectActivityLaunch=true -> the
+                        // client activity; notifyOnAuthFailure -> AOSP
+                        // posts a notification (not implemented here:
+                        // a host notification cannot route a guest
+                        // intent back into the container). A background
+                        // caller with both false just drops it, which
+                        // is correct for that call but leaves the user
+                        // with no path to re-authentication.
+                        Slog.i("AcctDiag", "getAuthToken authFailureIntent type="
+                                + account.type
+                                + " notifyOnAuthFailure=" + notifyOnAuthFailure
+                                + " expectActivityLaunch=" + expectActivityLaunch
+                                + " customTokens=" + customTokens
+                                + " intent=" + intent.getComponent()
+                                + " action=" + intent.getAction());
                     }
                 }
                 super.onResult(result);
@@ -749,6 +866,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
 
         final Bundle options = (optionsIn == null) ? new Bundle() : optionsIn;
+        stampCallerIdentity(options, userId);
 
 
 
@@ -758,6 +876,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 false , true ) {
             @Override
             public void run() throws RemoteException {
+                logAuthenticatorOptions("addAccount", options);
                 mAuthenticator.addAccount(this, mAccountType, authTokenType, requiredFeatures,
                         options);
             }
@@ -777,11 +896,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
 
         final Bundle accountOptions = options == null ? new Bundle() : options;
+        stampCallerIdentity(accountOptions, userId);
         BUserAccounts accounts = getUserAccounts(userId);
         new Session(accounts, response, accountType, expectActivityLaunch,
                 true, null, false, true) {
             @Override
             public void run() throws RemoteException {
+                logAuthenticatorOptions("addAccountAsUser", accountOptions);
                 mAuthenticator.addAccount(this, mAccountType, authTokenType,
                         requiredFeatures, accountOptions);
             }
@@ -799,6 +920,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public void updateCredentials(IAccountManagerResponse response, Account account, String authTokenType, boolean expectActivityLaunch, Bundle loginOptions, int userId) throws RemoteException {
         if (response == null) throw new IllegalArgumentException("response is null");
         if (account == null) throw new IllegalArgumentException("account is null");
+        // Stamp before clearing identity, else calling pid is lost.
+        if (loginOptions == null) loginOptions = new Bundle();
+        stampCallerIdentity(loginOptions, userId);
+        final Bundle stampedOptions = loginOptions;
         long identityToken = Binder.clearCallingIdentity();
         try {
             BUserAccounts accounts = getUserAccounts(userId);
@@ -806,14 +931,15 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     true, account.name, false, true) {
                 @Override
                 public void run() throws RemoteException {
-                    mAuthenticator.updateCredentials(this, account, authTokenType, loginOptions);
+                    logAuthenticatorOptions("updateCredentials", stampedOptions);
+                    mAuthenticator.updateCredentials(this, account, authTokenType, stampedOptions);
                 }
                 @Override
                 protected String toDebugString(long now) {
                     return super.toDebugString(now) + ", updateCredentials"
                             + ", " + account
                             + ", authTokenType " + authTokenType
-                            + ", loginOptions " + loginOptions;
+                            + ", loginOptions " + stampedOptions;
                 }
             }.bind();
         } finally {
@@ -846,7 +972,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public void confirmCredentialsAsUser(IAccountManagerResponse response, Account account, Bundle options, boolean expectActivityLaunch, int userId) throws RemoteException {
         if (response == null) throw new IllegalArgumentException("response is null");
         if (account == null) throw new IllegalArgumentException("account is null");
-
+        if (options == null) options = new Bundle();
+        stampCallerIdentity(options, userId);
+        final Bundle stampedOptions = options;
         long identityToken = Binder.clearCallingIdentity();
         try {
             BUserAccounts accounts = getUserAccounts(userId);
@@ -854,7 +982,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     true, account.name, false, true) {
                 @Override
                 public void run() throws RemoteException {
-                    mAuthenticator.confirmCredentials(this, account, options);
+                    logAuthenticatorOptions("confirmCredentials", stampedOptions);
+                    mAuthenticator.confirmCredentials(this, account, stampedOptions);
                 }
 
                 @Override
@@ -1111,9 +1240,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
                 if (accountType == null || account.account.type.equals(accountType)) {
-                    Integer integer = userAccounts.getVisibility(account.account).get(packageName);
-                    if (integer != null)
-                        hashMap.put(account.account, integer);
+                    hashMap.put(account.account,
+                            resolveAccountVisibility(account.account, packageName, userAccounts));
                 }
             }
         }
@@ -1141,8 +1269,73 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         synchronized (accounts.lock) {
             BAccount bAccount = accounts.getAccount(account);
             if (bAccount != null) {
-                Slog.d(TAG, "skipping since insertExtra failed for key " + account);
-                return false;
+                // mvp40: re-login for an existing account. AOSP returns
+                // false and discards the new credential, which is fine
+                // when the stored credential is intact -- but if the
+                // first add was interrupted before the credential was
+                // finalized (POST_ADD_ACCOUNT crash, guest-data clear),
+                // the store keeps a credential-less shell forever:
+                // getAuthToken -> BAD_AUTHENTICATION "Long live
+                // credential not available", and every re-login's
+                // addAccountExplicitly is discarded the same way.
+                // Upsert a non-null password / extras / visibility so
+                // re-authentication can actually repair the account.
+                // A bare re-add (no password, no extras) keeps AOSP
+                // semantics: return false, change nothing.
+                boolean hasExtras = extras != null && !extras.isEmpty();
+                if (password == null && !hasExtras && packageToVisibility == null) {
+                    Slog.i("AcctDiag", "addAccountExplicitly duplicate type="
+                            + account.type + " userId=" + accounts.userId
+                            + " hasPassword=false extrasKeys=[] upsert=false");
+                    return false;
+                }
+                String previousPassword = bAccount.password;
+                HashMap<String, String> previousUserData =
+                        new HashMap<>(bAccount.accountUserData);
+                HashMap<String, Integer> previousVisibility =
+                        new HashMap<>(bAccount.visibility);
+                if (password != null) {
+                    bAccount.password = password;
+                }
+                if (hasExtras) {
+                    for (String key : extras.keySet()) {
+                        bAccount.insertExtra(key, extras.getString(key));
+                    }
+                }
+                if (packageToVisibility != null) {
+                    for (Map.Entry<String, Integer> entry : packageToVisibility.entrySet()) {
+                        setAccountVisibility(account, entry.getKey(),
+                                entry.getValue(), accounts);
+                    }
+                }
+                boolean saved;
+                try {
+                    saved = saveAllAccounts();
+                } catch (RuntimeException error) {
+                    bAccount.password = previousPassword;
+                    bAccount.accountUserData.clear();
+                    bAccount.accountUserData.putAll(previousUserData);
+                    bAccount.visibility.clear();
+                    bAccount.visibility.putAll(previousVisibility);
+                    throw error;
+                }
+                if (!saved) {
+                    bAccount.password = previousPassword;
+                    bAccount.accountUserData.clear();
+                    bAccount.accountUserData.putAll(previousUserData);
+                    bAccount.visibility.clear();
+                    bAccount.visibility.putAll(previousVisibility);
+                    Slog.w("AcctDiag", "addAccountExplicitly duplicate upsert"
+                            + " persist failed type=" + account.type);
+                    return false;
+                }
+                Slog.i("AcctDiag", "addAccountExplicitly duplicate type="
+                        + account.type + " userId=" + accounts.userId
+                        + " hasPassword=" + (password != null)
+                        + " extrasKeys=" + (hasExtras ? extras.keySet() : "[]")
+                        + " upsert=true");
+                notifyAccountsChanged(accounts.userId, null);
+                return true;
             }
             bAccount = accounts.addAccount(account);
             bAccount.password = password;
@@ -1163,6 +1356,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             try {
                 if (saveAllAccounts()) {
+                    Slog.i("AcctDiag", "account added type=" + account.type
+                            + " userId=" + accounts.userId
+                            + " hasPassword=" + (password != null)
+                            + " extrasKeys=" + (extras == null ? "[]" : extras.keySet())
+                            + " visibilityPkgs=" + (packageToVisibility == null
+                                    ? "[]" : packageToVisibility.keySet().toString()));
+                    notifyAccountsChanged(accounts.userId, null);
                     return true;
                 }
             } catch (RuntimeException error) {
@@ -1276,7 +1476,26 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (AccountManager.VISIBILITY_UNDEFINED != visibility) {
             return visibility;
         }
-        return AccountManager.VISIBILITY_NOT_VISIBLE;
+        // mvp38: AOSP default. An account with no explicit visibility
+        // entry for a package is user-managed visible (visible unless
+        // the user/authenticator hides it), not invisible. Returning
+        // NOT_VISIBLE here made a freshly added Google account
+        // invisible to every package the authenticator did not list
+        // explicitly -- Play included -- so getAccountsByType /
+        // getAccountsByFeatures filtered it out even though the
+        // account was in the store. Legacy keys still win over the
+        // default, matching AccountManagerService.
+        int legacyVisible = getAccountVisibilityFromCache(account,
+                AccountManager.PACKAGE_NAME_KEY_LEGACY_VISIBLE, accounts);
+        if (AccountManager.VISIBILITY_UNDEFINED != legacyVisible) {
+            return legacyVisible;
+        }
+        int legacyNotVisible = getAccountVisibilityFromCache(account,
+                AccountManager.PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE, accounts);
+        if (AccountManager.VISIBILITY_UNDEFINED != legacyNotVisible) {
+            return legacyNotVisible;
+        }
+        return AccountManager.VISIBILITY_USER_MANAGED_VISIBLE;
     }
 
     
@@ -1437,7 +1656,41 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 }
             }
         }
+        Slog.i("AcctDiag", "account removed type=" + account.type
+                + " userId=" + accounts.userId);
+        notifyAccountsChanged(accounts.userId, account);
         return true;
+    }
+
+    /**
+     * AOSP sends LOGIN_ACCOUNTS_CHANGED (and ACCOUNT_REMOVED on
+     * removal) so OnAccountsUpdateListeners refresh. This service
+     * never sent anything and registerAccountListener is a no-op, so
+     * already-running guests (Play) never learned an account had been
+     * added. Guest dynamic receivers register with the real AMS under
+     * the host uid, so a host broadcast addressed to the host package
+     * reaches them; if the platform drops it as a protected
+     * broadcast, AcctDiag shows the failure and nothing else changes.
+     * Account name is only in the ACCOUNT_REMOVED extras, as AOSP
+     * does, and is never logged.
+     */
+    private void notifyAccountsChanged(int userId, Account removedAccount) {
+        try {
+            Intent changed = new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION);
+            changed.setPackage(BlackBoxCore.getHostPkg());
+            mContext.sendBroadcast(changed);
+            if (removedAccount != null) {
+                Intent removed = new Intent("android.accounts.action.ACCOUNT_REMOVED"); // hidden AccountManager.ACCOUNT_REMOVED_ACTION
+                removed.setPackage(BlackBoxCore.getHostPkg());
+                removed.putExtra(AccountManager.KEY_ACCOUNT_NAME, removedAccount.name);
+                removed.putExtra(AccountManager.KEY_ACCOUNT_TYPE, removedAccount.type);
+                mContext.sendBroadcast(removed);
+            }
+            Slog.i("AcctDiag", "accounts-changed broadcast sent userId=" + userId
+                    + " removed=" + (removedAccount != null));
+        } catch (Throwable t) {
+            Slog.w("AcctDiag", "accounts-changed broadcast failed: " + t);
+        }
     }
 
     private class RemoveAccountSession extends Session {
@@ -1562,6 +1815,15 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onResult(Bundle result) {
             mNumResults++;
+            try {
+                android.content.Intent diagIntent = result != null
+                        ? result.getParcelable(AccountManager.KEY_INTENT) : null;
+                android.util.Log.i("LoginDiag", "authenticator onResult type=" + mAccountType
+                        + " keys=" + (result != null ? result.keySet() : null)
+                        + " hasKeyIntent=" + (diagIntent != null)
+                        + " intent=" + diagIntent);
+            } catch (Throwable ignored) {
+            }
             if (result == null) {
                 onError(AccountManager.ERROR_CODE_INVALID_RESPONSE, "null bundle");
                 return;
@@ -1831,6 +2093,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             if (Log.isLoggable(TAG, Log.VERBOSE)) {
                 Log.v(TAG, "initiating bind to authenticator type " + mAccountType);
             }
+            android.util.Log.i("LoginDiag", "bind authenticator type=" + mAccountType);
             if (!bindToAuthenticator(mAccountType)) {
                 Log.d(TAG, "bind attempt failed for " + toDebugString());
                 onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
@@ -1896,6 +2159,15 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onResult(Bundle result) {
             mNumResults++;
+            try {
+                android.content.Intent diagIntent = result != null
+                        ? result.getParcelable(AccountManager.KEY_INTENT) : null;
+                android.util.Log.i("LoginDiag", "authenticator onResult type=" + mAccountType
+                        + " keys=" + (result != null ? result.keySet() : null)
+                        + " hasKeyIntent=" + (diagIntent != null)
+                        + " intent=" + diagIntent);
+            } catch (Throwable ignored) {
+            }
             Intent intent = null;
             if (result != null) {
                 boolean isSuccessfulConfirmCreds = result.getBoolean(

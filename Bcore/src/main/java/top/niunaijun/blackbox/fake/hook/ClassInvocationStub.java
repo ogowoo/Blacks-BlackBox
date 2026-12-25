@@ -9,6 +9,7 @@ import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
 
+import top.niunaijun.blackbox.utils.AttributionSourceUtils;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
 
@@ -92,6 +93,35 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         }
     }
 
+    // mvp50: a hook returning an object of the wrong type is only
+    // caught by ART when a native caller uses JNI CallObjectMethodV,
+    // where it aborts the whole guest process (JNI DETECTED ERROR:
+    // return type does not match ILocationManager.getProviderProperties,
+    // killed a freshly installed app on launch). Validate against the
+    // declared return type and degrade to null with a diagnostic
+    // naming the actual class, instead of a fatal abort.
+    private Object checkReturnType(Method method, Object result) {
+        if (result == null) return null;
+        Class<?> rt = method.getReturnType();
+        if (rt.isPrimitive()) {
+            Class<?> boxed = rt == boolean.class ? Boolean.class
+                    : rt == int.class ? Integer.class
+                    : rt == long.class ? Long.class
+                    : rt == float.class ? Float.class
+                    : rt == double.class ? Double.class
+                    : rt == short.class ? Short.class
+                    : rt == byte.class ? Byte.class
+                    : rt == char.class ? Character.class : Void.class;
+            if (boxed.isInstance(result)) return result;
+        } else if (rt.isInstance(result)) {
+            return result;
+        }
+        Log.w("HookDiag", "return type mismatch " + method.getDeclaringClass().getSimpleName()
+                + "." + method.getName() + " declared=" + rt.getName()
+                + " actual=" + result.getClass().getName() + " -> null");
+        return null;
+    }
+
     protected void addMethodHook(MethodHook methodHook) {
         mMethodHookMap.put(methodHook.getMethodName(), methodHook);
     }
@@ -115,6 +145,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
 
         MethodHook methodHook = mMethodHookMap.get(method.getName());
         if (methodHook == null || !methodHook.isEnable()) {
+            // Passthrough reaches the real system service: any
+            // AttributionSource arg must be a consistent (hostUid, hostPkg)
+            // pair, else the system rejects guest packages it does not own
+            // under the host uid (GMS listenForNetwork crashed this way).
+            AttributionSourceUtils.fixAttributionSourceInArgs(args);
             try {
                 return method.invoke(mBase, args);
             } catch (Throwable e) {
@@ -124,10 +159,10 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
 
         Object result = methodHook.beforeHook(mBase, method, args);
         if (result != null) {
-            return result;
+            return checkReturnType(method, result);
         }
         result = methodHook.hook(mBase, method, args);
         result = methodHook.afterHook(result);
-        return result;
+        return checkReturnType(method, result);
     }
 }

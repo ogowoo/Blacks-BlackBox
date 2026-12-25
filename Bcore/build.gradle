@@ -87,3 +87,11 @@ dependencies {
 
     testImplementation libs.junit
 }
+
+// mvp51: lint-gradle is not in the local Maven repo; annotation extraction
+// must not block offline builds (typedefs.txt is an empty placeholder).
+tasks.configureEach { t ->
+    if (t.name.startsWith('extract') && t.name.endsWith('Annotations')) {
+        t.enabled = false
+    }
+}

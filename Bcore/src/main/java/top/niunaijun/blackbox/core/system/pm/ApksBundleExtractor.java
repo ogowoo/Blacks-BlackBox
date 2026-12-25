@@ -51,11 +51,22 @@ final class ApksBundleExtractor {
             return false;
         }
         String name = file.getName();
-        if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".apks")) {
-            return true;
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".apks") || lower.endsWith(".xapk")
+                    || lower.endsWith(".apkm")) {
+                return true;
+            }
         }
         try (ZipFile zipFile = new ZipFile(file)) {
             if (zipFile.size() > DEFAULT_LIMITS.maxArchiveEntries) {
+                return false;
+            }
+            // A real APK has AndroidManifest.xml at the zip root and may
+            // legitimately embed nested .apk entries (e.g. Google Play
+            // services chimera modules). It is never a bundle, no matter
+            // how many nested APKs it carries.
+            if (zipFile.getEntry("AndroidManifest.xml") != null) {
                 return false;
             }
             Enumeration<? extends ZipEntry> entries = zipFile.entries();

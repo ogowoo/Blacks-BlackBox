@@ -4,6 +4,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.IBinder;
+import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -24,12 +25,17 @@ public class ProxyService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
-        return START_NOT_STICKY;
+        // mvp35: propagate the guest service's restart mode instead of
+        // always START_NOT_STICKY.
+        return AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
     }
 
     @Override
     public void onDestroy() {
+        // Stub death destroys every guest service hosted in this
+        // process (dispatcher.onDestroy); log it so a silent executor
+        // shutdown is distinguishable in logcat.
+        Log.w("CheckinDiag", "ProxyService stub onDestroy " + getClass().getSimpleName());
         super.onDestroy();
         AppServiceDispatcher.get().onDestroy();
     }

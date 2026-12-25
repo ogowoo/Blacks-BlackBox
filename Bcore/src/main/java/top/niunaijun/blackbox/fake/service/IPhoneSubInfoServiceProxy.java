@@ -13,7 +13,10 @@ import black.android.os.BRServiceManager;
 import black.com.android.internal.telephony.BRIPhoneSubInfoStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.device.VirtualParamsManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
+import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
@@ -56,13 +59,17 @@ public class IPhoneSubInfoServiceProxy extends BinderInvocationStub {
             rewriteCallingPackage(args);
             return super.invoke(proxy, method, args);
         } catch (Throwable e) {
-            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            Throwable cause = e;
+            while (cause.getCause() != null && cause.getCause() != cause
+                    && !(cause instanceof SecurityException)) {
+                cause = cause.getCause();
+            }
             if (cause instanceof SecurityException || cause instanceof IllegalArgumentException) {
                 String msg = cause.getMessage();
-                if (msg != null && (msg.contains("does not belong to")
+                if (cause instanceof SecurityException || (msg != null && (msg.contains("does not belong to")
                         || msg.contains("callingPackage")
                         || msg.contains("Calling uid")
-                        || msg.contains("Uid "))) {
+                        || msg.contains("Uid ")))) {
                     Slog.w(TAG, "UID/package enforcement in iphonesubinfo call " + method.getName() + ", returning safe default: " + msg);
                     return safeReturnValue(method);
                 }
@@ -128,5 +135,44 @@ public class IPhoneSubInfoServiceProxy extends BinderInvocationStub {
             return Array.newInstance(rt.getComponentType(), 0);
         }
         return null;
+    }
+
+    // Same virtual-SIM answers as IPhoneSubInfoProxy: this binder entry
+    // must not leak host ICCID/IMSI/number or throw privileged-permission
+    // SecurityExceptions at guests. Carrier OFF -> null (no SIM).
+    @ProxyMethod("getIccSerialNumberForSubscriber")
+    public static class GetIccSerialNumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled && c.mccMnc.length() >= 5 ? c.iccid() : null;
+        }
+    }
+
+    @ProxyMethod("getSubscriberIdForSubscriber")
+    public static class GetSubscriberIdForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled && c.mccMnc.length() >= 5 ? c.imsi() : null;
+        }
+    }
+
+    @ProxyMethod("getLine1NumberForSubscriber")
+    public static class GetLine1NumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : null;
+        }
+    }
+
+    @ProxyMethod("getMsisdnForSubscriber")
+    public static class GetMsisdnForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            VirtualParamsManager.Carrier c = VirtualParamsManager.getCarrierForCurrentUser();
+            return c.enabled ? c.phoneNumber() : null;
+        }
     }
 }

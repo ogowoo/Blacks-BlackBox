@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.core.system.BProcessManagerService;
 import top.niunaijun.blackbox.core.system.ISystemService;
 import top.niunaijun.blackbox.core.system.ProcessRecord;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
+import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.core.system.user.BUserManagerService;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.UnbindRecord;
@@ -344,6 +345,14 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public void stopServiceTokenWithStartId(ComponentName className, IBinder token, int startId, int userId) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mActiveServices) {
+            userSpace.mActiveServices.stopServiceToken(className, token, startId, userId);
+        }
+    }
+
+    @Override
     public AppConfig initProcess(String packageName, String processName, int userId) throws RemoteException {
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(packageName, processName, userId, -1, Binder.getCallingPid());
         if (processRecord == null)
@@ -417,6 +426,15 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         synchronized (userSpace.mIntentSenderRecords) {
             userSpace.mIntentSenderRecords.clear();
         }
+    }
+
+    @Override
+    public int getBUidByPid(int pid) {
+        ProcessRecord record = BProcessManagerService.get().findProcessByPid(pid);
+        if (record == null) {
+            return -1;
+        }
+        return BUserHandle.getUid(record.userId, record.buid);
     }
 
     @Override

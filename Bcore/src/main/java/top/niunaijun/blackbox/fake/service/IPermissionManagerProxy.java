@@ -15,6 +15,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
+import top.niunaijun.blackbox.utils.GuestPermissionUtils;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
@@ -168,6 +169,16 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
             if (grantVirtualLocation(permissionArg(args))) {
                 return PackageManager.PERMISSION_GRANTED;
             }
+            // Install-time (normal) permissions declared by the guest are
+            // granted, as at real install. Without this the real service
+            // answers DENIED for the unknown guest package -- including
+            // INTERNET, which makes WebView fail loads with
+            // ERR_CACHE_MISS (mvp32).
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && GuestPermissionUtils.isVirtualGranted(
+                            (String) args[0], permissionArg(args))) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
             rewriteRealLocationIdentity(args);
             return method.invoke(who, args);
         }
@@ -179,6 +190,21 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (grantVirtualLocation(permissionArg(args))) {
                 return PackageManager.PERMISSION_GRANTED;
+            }
+            if (args != null && args.length > 0 && args[0] instanceof Integer) {
+                try {
+                    String[] pkgs = BlackBoxCore.getBPackageManager()
+                            .getPackagesForUid((Integer) args[0]);
+                    if (pkgs != null) {
+                        for (String pkg : pkgs) {
+                            if (GuestPermissionUtils.isVirtualGranted(
+                                    pkg, permissionArg(args))) {
+                                return PackageManager.PERMISSION_GRANTED;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
             }
             rewriteRealLocationIdentity(args);
             return method.invoke(who, args);

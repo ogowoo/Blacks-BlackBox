@@ -74,12 +74,19 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
             rewriteCallingPackage(args);
             return super.invoke(proxy, method, args);
         } catch (Throwable e) {
-            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            Throwable cause = e;
+            while (cause.getCause() != null && cause.getCause() != cause
+                    && !(cause instanceof SecurityException)) {
+                cause = cause.getCause();
+            }
+            // Any SecurityException (privileged-permission or uid/package
+            // enforcement a guest can never satisfy) degrades to the
+            // neutral value instead of killing the guest process.
             if (cause instanceof SecurityException || cause instanceof IllegalArgumentException) {
                 String msg = cause.getMessage();
-                if (msg != null && (msg.contains("does not belong to")
+                if (cause instanceof SecurityException || (msg != null && (msg.contains("does not belong to")
                         || msg.contains("callingPackage")
-                        || msg.contains("Calling uid"))) {
+                        || msg.contains("Calling uid")))) {
                     Slog.w(TAG, "UID/package enforcement in telephony call " + method.getName() + ", returning safe default: " + msg);
                     return safeReturnValue(method);
                 }

@@ -9,13 +9,12 @@ public class AttributionSourceUtils {
     private static final String TAG = "AttributionSourceUtils";
 
     private static String getAttributionPackageName() {
-        try {
-            String appPackageName = BActivityThread.getAppPackageName();
-            if (appPackageName != null && !appPackageName.isEmpty()) {
-                return appPackageName;
-            }
-        } catch (Throwable ignored) {
-        }
+        // AttributionSource sent to real system/external services must be a
+        // consistent (hostUid, hostPkg) pair. Pairing hostUid with the guest
+        // package makes the system reject it: "Package <guest> does not
+        // belong to <hostUid>" (Play Store Finsky config load via host GSF
+        // provider crashed this way). Guest identity is only valid inside
+        // virtual services, which set it explicitly.
         return BlackBoxCore.getHostPkg();
     }
 
@@ -82,7 +81,7 @@ public class AttributionSourceUtils {
             
             
             String[] packageFieldNames = {"mPackageName", "packageName", "mSourcePackage", "sourcePackage"};
-            
+
             for (String fieldName : packageFieldNames) {
                 try {
                     java.lang.reflect.Field packageField = attributionSourceClass.getDeclaredField(fieldName);
@@ -91,10 +90,35 @@ public class AttributionSourceUtils {
                     Slog.d(TAG, "Fixed AttributionSource package name via field: " + fieldName);
                     break;
                 } catch (NoSuchFieldException e) {
-                    
+
                 }
             }
-            
+
+            // Real layout: AttributionSource.mAttributionSourceState holds
+            // uid/packageName; chained sources via mNext. Fix both, else the
+            // system still sees (hostUid, guestPkg) and rejects e.g.
+            // ConnectivityManager.listenForNetwork from GMS.
+            try {
+                java.lang.reflect.Field stateField =
+                        attributionSourceClass.getDeclaredField("mAttributionSourceState");
+                stateField.setAccessible(true);
+                Object state = stateField.get(attributionSource);
+                if (state != null) {
+                    fixAttributionSourceUid(state);
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                java.lang.reflect.Field nextField =
+                        attributionSourceClass.getDeclaredField("mNext");
+                nextField.setAccessible(true);
+                Object next = nextField.get(attributionSource);
+                if (next != null && next != attributionSource) {
+                    fixAttributionSourceUid(next);
+                }
+            } catch (Exception ignored) {
+            }
+
         } catch (Exception e) {
             Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage());
         }

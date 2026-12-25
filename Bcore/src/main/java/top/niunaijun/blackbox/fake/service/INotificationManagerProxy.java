@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
+import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
 
@@ -43,7 +44,42 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-
+        // mvp33 ToastDiag: Via showed a Toast every ~2s (uid anomaly
+        // popup, text not in logcat) while hasPrimaryClip threw
+        // SecurityException. enqueueToast package is already sanitized
+        // below; log who enqueues toasts (guest pkg, text length only --
+        // never the text itself, it may contain user content -- and the
+        // first non-framework caller frames) so the next logcat settles
+        // whether the guest app itself raises it.
+        if (method.getName().startsWith("enqueueToast") && args != null) {
+            try {
+                String pkg = null;
+                int textLen = -1;
+                for (Object a : args) {
+                    if (pkg == null && a instanceof String) pkg = (String) a;
+                    else if (a instanceof CharSequence) textLen = ((CharSequence) a).length();
+                }
+                StringBuilder caller = new StringBuilder();
+                int frames = 0;
+                for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+                    String cn = e.getClassName();
+                    if (cn.startsWith("java.lang.Thread")
+                            || cn.startsWith("top.niunaijun.blackbox")
+                            || cn.startsWith("android.widget.Toast")
+                            || cn.startsWith("android.app.NotificationManager")
+                            || cn.contains("$Proxy")
+                            || cn.startsWith("java.lang.reflect")) continue;
+                    if (frames++ > 0) caller.append(" <- ");
+                    caller.append(cn).append('.').append(e.getMethodName())
+                            .append(':').append(e.getLineNumber());
+                    if (frames >= 4) break;
+                }
+                Slog.i("ToastDiag", method.getName() + " pkg=" + pkg
+                        + " guestPkg=" + BActivityThread.getAppPackageName()
+                        + " textLen=" + textLen + " caller=" + caller);
+            } catch (Throwable ignored) {
+            }
+        }
         MethodParameterUtils.replaceAllAppPkg(args);
         return super.invoke(proxy, method, args);
     }

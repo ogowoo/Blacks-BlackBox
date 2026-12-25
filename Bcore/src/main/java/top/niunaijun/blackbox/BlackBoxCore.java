@@ -1163,6 +1163,34 @@ public class BlackBoxCore extends ClientConfiguration {
         }
     }
 
+    /**
+     * Clone a host-installed package by copying its base APK and every
+     * split into the container as an ordinary storage install. Unlike
+     * {@link #installPackageAsUser(String, int)} (system-package path
+     * referencing host paths), this works for split host packages such
+     * as Google Play services / Play Store.
+     */
+    public InstallResult clonePackageAsUser(String packageName, int userId) {
+        try {
+            if (packageName.equals(getHostPkg())) {
+                return new InstallResult().installError(packageName,
+                        "Cannot clone BlackBox app from within BlackBox.");
+            }
+            PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
+            if (packageInfo == null || packageInfo.applicationInfo == null
+                    || packageInfo.applicationInfo.sourceDir == null) {
+                return new InstallResult().installError(packageName,
+                        "Host package has no readable base APK to clone.");
+            }
+            return getBPackageManager().installPackageAsUser(
+                    packageInfo.applicationInfo.sourceDir,
+                    InstallOption.installByCloneCopy(), userId);
+        } catch (PackageManager.NameNotFoundException e) {
+            return new InstallResult().installError(packageName,
+                    "Host package not found while cloning: " + e.getMessage());
+        }
+    }
+
     public InstallResult installPackageAsUser(File apk, int userId) {
         
         try {

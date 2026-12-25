@@ -778,6 +778,9 @@ public class BActivityThread extends IBActivityThread.Stub {
             
             for (android.content.pm.ProviderInfo providerInfo : providers) {
                 try {
+                    if (!shouldInstallProvider(application, getAppProcessName(), providerInfo)) {
+                        continue;
+                    }
                     installContentProvider(application, providerInfo);
                     Slog.d(TAG, "Successfully installed provider: " + providerInfo.name);
                 } catch (Exception e) {
@@ -1097,13 +1100,49 @@ public class BActivityThread extends IBActivityThread.Stub {
         throw new RuntimeException("Unable to handle SecurityException", se);
     }
 
+
+    // mvp47: AOSP ActivityThread.installContentProviders installs a
+    // provider only in its declared process (or every process when
+    // multiprocess). The old condition also installed every
+    // main-process provider (providerInfo.processName == packageName)
+    // into each subprocess: Finsky :background/:quick_launch then ran
+    // SecurityHubContentProvider/CachedPackageContentProvider onCreate
+    // against the subprocess Application and died ~0.4s after start
+    // with ClassCastException (mae -> admt/aecy, abhs -> sim), so
+    // BackgroundProcessEndpointService binding died and Play install
+    // failed 6400 before download (mvp46 log 14:14:39-51; same crash
+    // in the 12-23 buffer). Cross-process access does not need the
+    // local copy: GetContentProvider resolves the provider, starts
+    // providerInfo.processName via initProcess, and acquires the
+    // binder from that process (BActivityManagerService
+    // .acquireContentProviderClient -> that process's
+    // bActivityThread.acquireContentProviderClient), where the
+    // provider is installed because processName matches there.
+    private static boolean shouldInstallProvider(Context context, String processName,
+                                                 ProviderInfo providerInfo) {
+        String providerProcess = providerInfo.processName;
+        if (providerProcess == null) {
+            // PackageParser default: provider runs in the app process.
+            providerProcess = providerInfo.packageName != null
+                    ? providerInfo.packageName : context.getPackageName();
+        }
+        boolean install = processName != null
+                && (processName.equals(providerProcess) || providerInfo.multiprocess);
+        Log.i("ProviderDiag", "process=" + processName
+                + " provider=" + providerInfo.name
+                + " authority=" + providerInfo.authority
+                + " providerProcess=" + providerProcess
+                + " multiprocess=" + providerInfo.multiprocess
+                + " install=" + install);
+        return install;
+    }
+
     private void installProvidersWithErrorHandling(Context context, String processName, List<ProviderInfo> providers) {
         long origId = Binder.clearCallingIdentity();
         try {
             for (ProviderInfo providerInfo : providers) {
                 try {
-                    if (processName.equals(providerInfo.processName) ||
-                            providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                    if (shouldInstallProvider(context, processName, providerInfo)) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (SecurityException se) {
@@ -1284,8 +1323,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             for (ProviderInfo providerInfo : provider) {
                 try {
-                    if (processName.equals(providerInfo.processName) ||
-                            providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                    if (shouldInstallProvider(context, processName, providerInfo)) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (Throwable ignored) {

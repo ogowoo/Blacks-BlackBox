@@ -83,6 +83,128 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("isMainUser")
+    public static class IsMainUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            // Host UserManagerService requires QUERY_USERS etc.; the guest is
+            // the primary user of its virtual profile. GMS AccountIntroActivity
+            // crashed in onCreate on this passthrough (mvp25 log 12:07:21).
+            return true;
+        }
+    }
+
+    @ProxyMethod("getUserInfo")
+    public static class GetUserInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            int virtualUserId = BActivityThread.getUserId();
+            int requested = args != null && args.length > 0 && args[0] instanceof Integer
+                    ? (Integer) args[0] : virtualUserId;
+            if (requested != virtualUserId) return null;
+            return BRUserInfo.get()._new(virtualUserId, "BlackBox", BRUserInfo.get().FLAG_PRIMARY());
+        }
+    }
+
+    @ProxyMethod("getSeedAccountOptions")
+    public static class GetSeedAccountOptions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            // Host requires MANAGE_USERS; virtual profile has no seed account.
+            // GMS PreAddAccountActivity crashed (process suicide) on this
+            // passthrough SecurityException (mvp27 log 13:05:08).
+            return null;
+        }
+    }
+
+    @ProxyMethod("hasUserRestriction")
+    public static class HasUserRestriction extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return false;
+        }
+    }
+
+    @ProxyMethod("getUserRestrictions")
+    public static class GetUserRestrictions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return new Bundle();
+        }
+    }
+
+    // mvp33: GMS checkin (CheckinIntentOperation) died on isUserOfType
+    // passthrough -- host UserManagerService requires QUERY_USERS etc.,
+    // the checkin process never completed, PreAddAccount timed out after
+    // 10s (Checkin timed out -> checkinResult=false -> ErrorActivity).
+    // The guest is the primary/full/system user of its virtual profile;
+    // answer from virtual semantics, never delegate the permission check.
+    static boolean isSelfUser(int requested) {
+        // Framework UserManager.isUserOfType(String) passes
+        // UserHandle.myUserId(), which inside a guest process is the host
+        // user id; callers aware of the virtual profile pass the virtual
+        // id. Both denote "self"; anything else is not us.
+        return requested == BActivityThread.getUserId()
+                || requested == BlackBoxCore.getHostUserId();
+    }
+
+    static boolean isPrimaryUserType(String type) {
+        if (type == null) return false;
+        String t = type.trim();
+        // android.os.UserManager.USER_TYPE_FULL_SYSTEM and friends.
+        return t.equals("android.os.usertype.full.SYSTEM")
+                || t.equals("android.os.usertype.system.HEADLESS")
+                || t.equalsIgnoreCase("full")
+                || t.equalsIgnoreCase("system")
+                || t.equalsIgnoreCase("primary");
+        // profile.MANAGED / full.SECONDARY / full.GUEST / restricted etc.
+        // are not what a virtual primary profile is: false.
+    }
+
+    @ProxyMethod("isUserOfType")
+    public static class IsUserOfType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            Integer userId = null;
+            String type = null;
+            if (args != null) {
+                for (Object a : args) {
+                    if (a instanceof Integer && userId == null) userId = (Integer) a;
+                    else if (a instanceof String && type == null) type = (String) a;
+                }
+            }
+            if (userId != null && !isSelfUser(userId)) return false;
+            return isPrimaryUserType(type);
+        }
+    }
+
+    @ProxyMethod("getUserType")
+    public static class GetUserType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            int requested = args != null && args.length > 0 && args[0] instanceof Integer
+                    ? (Integer) args[0] : BActivityThread.getUserId();
+            return isSelfUser(requested)
+                    ? "android.os.usertype.full.SYSTEM" : null;
+        }
+    }
+
+    @ProxyMethod("isUserAGoat")
+    public static class IsUserAGoat extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return false;
+        }
+    }
+
+    @ProxyMethod("isManagedProfile")
+    public static class IsManagedProfile extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return false;
+        }
+    }
+
     @ProxyMethod("getUsers")
     public static class getUsers extends MethodHook {
         @Override

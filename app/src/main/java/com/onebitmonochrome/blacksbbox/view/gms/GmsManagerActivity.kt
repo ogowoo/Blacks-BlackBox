@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.GmsCore
 import java.io.File
+import java.util.zip.ZipFile
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import cbfg.rvadapter.RVAdapter
@@ -241,9 +242,8 @@ class GmsManagerActivity : LoadingActivity() {
                         contentResolver.openInputStream(uri)?.use { input ->
                             tmp.outputStream().use { input.copyTo(it) }
                         } ?: throw IllegalStateException(getString(R.string.gms_import_cannot_open))
-                        val info = packageManager.getPackageArchiveInfo(tmp.absolutePath, 0)
+                        val pkg = peekComponentPackage(tmp)
                             ?: throw IllegalStateException(getString(R.string.gms_import_not_apk))
-                        val pkg = info.packageName
                         if (!GmsCore.isKnownGmsPackage(pkg)) {
                             tmp.delete()
                             lines.add(getString(R.string.gms_import_rejected_unknown, pkg))
@@ -279,6 +279,41 @@ class GmsManagerActivity : LoadingActivity() {
                 message(text = report + "\n\n" + getString(R.string.gms_import_restart_hint, userId))
                 positiveButton(R.string.done)
             }
+        }
+    }
+
+    /**
+     * Package name of a user-supplied component file: a plain APK, or a
+     * split bundle (.apks/.xapk/.apkm) whose base APK entry is parsed.
+     * The bundle file itself is handed to the installer unchanged, which
+     * extracts and installs base + splits.
+     */
+    private fun peekComponentPackage(file: File): String? {
+        packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.let {
+            return it.packageName
+        }
+        return try {
+            ZipFile(file).use { zip ->
+                if (zip.getEntry("AndroidManifest.xml") != null) return null
+                val apkEntries = zip.entries().toList()
+                    .filter { !it.isDirectory && it.name.lowercase().endsWith(".apk") }
+                val base = apkEntries.firstOrNull {
+                    val n = it.name.substringAfterLast('/').lowercase()
+                    n == "base.apk" || n == "master.apk"
+                } ?: apkEntries.firstOrNull {
+                    !it.name.substringAfterLast('/').lowercase().startsWith("split")
+                } ?: return null
+                val tmpBase = File(cacheDir, "gms-peek-base.apk")
+                zip.getInputStream(base).use { input ->
+                    tmpBase.outputStream().use { input.copyTo(it) }
+                }
+                val pkg = packageManager
+                    .getPackageArchiveInfo(tmpBase.absolutePath, 0)?.packageName
+                tmpBase.delete()
+                pkg
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 

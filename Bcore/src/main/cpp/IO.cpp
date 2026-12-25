@@ -169,7 +169,66 @@ void IO::addRule(const char *targetPath, const char *relocatePath) {
     relocateRules().push_back(std::move(info));
 }
 
+std::string IO::serializeRules() {
+    std::shared_lock<std::shared_mutex> lock(relocateRuleMutex());
+    std::string out;
+    for (const auto &rule : relocateRules()) {
+        out += rule.targetPath;
+        out += '\t';
+        out += rule.relocatePath;
+        out += '\n';
+    }
+    return out;
+}
+
+void IO::addRulesFromString(const char *serialized) {
+    if (serialized == nullptr) return;
+    std::string text(serialized);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos
+                ? std::string::npos : nl - pos);
+        size_t tab = line.find('\t');
+        if (tab != std::string::npos && tab > 0) {
+            addRule(line.substr(0, tab).c_str(),
+                    line.substr(tab + 1).c_str());
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+}
+
 void IO::init(JNIEnv *env) {
     jclass tmpFile = env->FindClass("java/io/File");
     getAbsolutePathMethodId = env->GetMethodID(tmpFile, "getAbsolutePath", "()Ljava/lang/String;");
+}
+
+bool IO::rewriteEmbeddedPaths(std::string *value) {
+    if (value == nullptr || value->empty()) {
+        return false;
+    }
+    bool changed = false;
+    std::shared_lock<std::shared_mutex> lock(relocateRuleMutex());
+    for (const IO::RelocateInfo &info : relocateRules()) {
+        if (info.targetPath.empty() ||
+            value->find("/blackbox/") != std::string::npos) {
+            continue;
+        }
+        size_t pos = 0;
+        while ((pos = value->find(info.targetPath, pos)) != std::string::npos) {
+            const size_t after = pos + info.targetPath.length();
+            // Only rewrite at a path boundary so a longer sibling path
+            // that merely shares the prefix is left alone.
+            if (after < value->length() && (*value)[after] != '/' &&
+                (*value)[after] != ':' && (*value)[after] != '\0') {
+                pos = after;
+                continue;
+            }
+            value->replace(pos, info.targetPath.length(), info.relocatePath);
+            pos += info.relocatePath.length();
+            changed = true;
+        }
+    }
+    return changed;
 }

@@ -286,10 +286,14 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
     }
 
     public void stopServiceToken(ComponentName componentName, IBinder token, int userId) {
+        stopServiceToken(componentName, token, -1, userId);
+    }
+
+    public void stopServiceToken(ComponentName componentName, IBinder token, int startId, int userId) {
         try {
             IBActivityManagerService service = getService();
             if (service != null) {
-                service.stopServiceToken(componentName, token, userId);
+                service.stopServiceTokenWithStartId(componentName, token, startId, userId);
             }
         } catch (RemoteException e) {
             e.printStackTrace();
@@ -487,6 +491,17 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
             return getService().getUidForIntentSender(target, BActivityThread.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
+        }
+        return -1;
+    }
+
+    public int getBUidByPid(int pid) {
+        try {
+            IBActivityManagerService service = getService();
+            if (service != null) {
+                return service.getBUidByPid(pid);
+            }
+        } catch (Throwable ignored) {
         }
         return -1;
     }
